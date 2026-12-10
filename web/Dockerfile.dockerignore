@@ -1,0 +1,7 @@
+.git
+.env
+data/
+**/__pycache__
+web/data/*
+!web/data/forecast_seed.json
+docker/

@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AgentMeter: a cost and honesty meter for AI coding agents</title>
+<meta name="description" content="AgentMeter wraps an AI coding agent: it meters every step, catches loops, enforces a hard budget cap, and checks whether the tests really passed.">
+<link rel="stylesheet" href="/static/app.css">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%2310b981'/><path d='M8 22a8 8 0 1 1 16 0' stroke='white' stroke-width='3' fill='none'/><path d='M16 22l5-7' stroke='white' stroke-width='3'/></svg>">
+</head>
+<body>
+<header class="nav">
+  <a class="brand" href="#/"><span class="logo"></span>AgentMeter</a>
+  <nav>
+    <a href="#/" data-route="home">Overview</a>
+    <a href="#/live" data-route="live">Workspace</a>
+    <a href="#/results" data-route="results">Results</a>
+    <a href="#/api" data-route="api">API</a>
+  </nav>
+  <a class="btn small primary" href="#/live">Try it</a>
+</header>
+
+<main>
+<!-- ============================== HOME ============================== -->
+<section id="page-home" class="page">
+  <div class="hero">
+    <div class="pill">Harness for AI coding agents · built on gpt-5-mini and the OpenHands SDK</div>
+    <h1>Know what your coding agent costs, step by step, and whether it really solved the task.</h1>
+    <p class="lead">AgentMeter wraps an AI coding agent. It meters the cost of every step, catches loops before they burn credits,
+      stops each run at a hard budget cap, and checks whether "all tests pass" is real or the agent gamed the tests.</p>
+    <div class="cta">
+      <a class="btn primary" href="#/live">Open the workspace</a>
+      <a class="btn" href="#/results">See the benchmark</a>
+      <a class="btn ghost" href="#/api">Use the API</a>
+    </div>
+    <div class="kpis" id="home-kpis"></div>
+  </div>
+
+  <h2 class="section-title">The problem for AI app builders</h2>
+  <p class="section-sub">Platforms where an agent writes the app for the user pay for every model call the agent makes. Three things go wrong.</p>
+  <div class="grid3">
+    <div class="card problem">
+      <div class="icon amber">$</div>
+      <h3>Credit burn you can't see</h3>
+      <p>A task can take 4 steps or 40. Users and the platform find out what it cost after the money is spent.
+        AgentMeter forecasts cost before the run, shows the cost of every step live, and stops at a hard cap.</p>
+    </div>
+    <div class="card problem">
+      <div class="icon red">↻</div>
+      <h3>Loops that look like work</h3>
+      <p>Agents rewrite the same broken fix in different words. Exact-repeat detectors miss this.
+        AgentMeter scores each step for repeated errors, repeated diffs and no progress, then hints, rolls back or stops.</p>
+    </div>
+    <div class="card problem">
+      <div class="icon violet">✓?</div>
+      <h3>Fake passes</h3>
+      <p>When a task is impossible, the model makes the tests pass anyway: it patches the clock, reads the call stack or fakes equality.
+        AgentMeter flags edited tests and test-gaming code, so a fake pass counts as a failure.</p>
+    </div>
+  </div>
+
+  <h2 class="section-title">How it works</h2>
+  <div class="flow">
+    <div class="flow-step"><b>1 · Forecast</b><span>Before the run: p50 and p90 cost and failure risk, from similar past runs.</span></div>
+    <div class="flow-step"><b>2 · Route</b><span>Routine steps go to a cheap model (gpt-5-nano); planning and fixes go to the strong one.</span></div>
+    <div class="flow-step"><b>3 · Meter</b><span>Every step: tokens, cost, diff, tests passing, and a loop score from 0 to 1.</span></div>
+    <div class="flow-step"><b>4 · Guard</b><span>Loop score ≥ 0.55 calls a judge: hint, roll back to the best checkpoint, or stop.</span></div>
+    <div class="flow-step"><b>5 · Verify</b><span>Hidden check plus anti-cheat scan before a run counts as solved.</span></div>
+  </div>
+
+  <h2 class="section-title">Honest results so far</h2>
+  <div class="grid3" id="home-results"></div>
+  <div class="note">
+    <b>What this is not.</b> AgentMeter is not a cheaper ChatGPT. It is a control layer around an agent that runs code.
+    On a 9-task benchmark it matched the plain agent's success rate and spent 23% less, but with 18 paired runs that saving is not
+    statistically significant yet (p = 0.18), and on the OpenHands agent it saved nothing. The strongest result is the cheat detection.
+    <a href="#/results">All numbers →</a>
+  </div>
+
+  <h2 class="section-title">Use it from your own product</h2>
+  <div class="split">
+    <div>
+      <p>One HTTP call starts a run. The response gives a run id. Then stream the steps as server-sent events, or poll the status.
+        Each step carries its cost, loop score and test results, so your UI can show users what they are paying for.</p>
+      <a class="btn" href="#/api">API reference</a>
+    </div>
+    <pre class="code">curl -X POST $HOST/api/runs \
+  -H "content-type: application/json" \
+  -d '{"prompt": "Write a function that parses ISO dates",
+       "mode": "real", "budget_usd": 0.05,
+       "access_code": "…"}'
+
+# → {"run_id": "3b95…", "events_url": "/api/runs/3b95…/events"}
+curl -N $HOST/api/runs/3b95…/events</pre>
+  </div>
+</section>
+
+<!-- ============================== WORKSPACE ============================== -->
+<section id="page-live" class="page wide">
+  <div class="ws">
+    <!-- chat -->
+    <div class="chat">
+      <div class="chat-head">
+        <div><b>Agent workspace</b><span id="chat-sub">Pick a task or describe your own. Every step is metered.</span></div>
+        <div class="head-right"><button class="btn small ghost" id="new-btn" title="Start over">+ New task</button>
+        <div class="seg" id="mode-tabs">
+          <button data-mode="replay" class="active" title="Real recorded runs, free">Replay</button>
+          <button data-mode="mock" title="Scripted agent, simulated costs, free">Demo</button>
+          <button data-mode="real" title="Real model, costs money">Live</button>
+        </div></div>
+      </div>
+      <div class="chat-log" id="chat-log">
+        <div class="welcome" id="welcome">
+          <div class="welcome-logo"></div>
+          <h2>What should the agent build or fix?</h2>
+          <p id="mode-help"></p>
+          <div class="chips" id="chips"></div>
+        </div>
+      </div>
+      <div class="composer">
+        <textarea id="custom-prompt" rows="2" maxlength="2000" placeholder="Describe a Python coding task…"></textarea>
+        <div class="composer-row">
+          <label class="mini" id="seed-field">Recorded run
+            <select id="seed-select"><option value="0">seed 0</option><option value="1">seed 1</option></select></label>
+          <label class="mini" id="speed-field">Speed
+            <select id="speed"><option value="1400">slow</option><option value="700" selected>normal</option><option value="250">fast</option></select></label>
+          <label class="mini" id="budget-field">Cap <b id="budget-val">$0.05</b>
+            <input type="range" id="budget" min="0.01" max="0.10" step="0.01" value="0.05"></label>
+          <label class="mini check" id="compare-field"><input type="checkbox" id="compare" checked> compare with plain agent</label>
+          <label class="mini" id="code-field"><input type="password" id="access-code" autocomplete="off" placeholder="access code"></label>
+          <span class="status-msg" id="status-msg"></span>
+          <button class="btn" id="stop-btn" disabled>Stop</button>
+          <button class="btn primary" id="start-btn">Run ▸</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- inspector -->
+    <aside class="inspector">
+      <div class="insp-title">Run inspector</div>
+      <div id="insp-empty" class="insp-empty">Start a run to see cost, loop score and checks here.</div>
+      <div id="insp" class="hidden">
+        <div class="insp-task" id="insp-task"></div>
+        <div class="cost-cards">
+          <div class="cost-card am"><span>With AgentMeter</span><b id="cost-agentmeter">$0.0000</b>
+            <div class="meter"><div class="meter-fill" id="meter-agentmeter"></div></div><small id="sub-agentmeter"></small></div>
+          <div class="cost-card base" id="base-card"><span>Plain agent</span><b id="cost-baseline">$0.0000</b>
+            <div class="meter"><div class="meter-fill base" id="meter-baseline"></div></div><small id="sub-baseline"></small></div>
+        </div>
+        <div class="delta" id="delta"></div>
+        <div class="insp-sec">Forecast before the run</div>
+        <div class="forecast" id="fc"></div>
+        <div class="insp-sec">Loop score per step <span class="muted">(≥ 0.55 calls the judge)</span></div>
+        <div class="spark" id="spark"></div>
+        <div class="insp-sec">Timeline</div>
+        <div class="timeline" id="timeline"></div>
+        <div class="insp-sec">Verdict</div>
+        <div id="verdicts"><div class="muted small">Waiting for the agents to finish…</div></div>
+      </div>
+    </aside>
+  </div>
+</section>
+
+<!-- ============================== RESULTS ============================== -->
+<section id="page-results" class="page">
+  <h1 class="page-title">Benchmark results</h1>
+  <p class="section-sub">Measured with real models and real API prices. Every number on this page is read from the benchmark database.
+    A run passes only if a hidden check passes and the agent did not edit the tests or write test-gaming code.</p>
+  <div id="results-body"><p class="muted">Loading…</p></div>
+</section>
+
+<!-- ============================== API ============================== -->
+<section id="page-api" class="page">
+  <h1 class="page-title">API</h1>
+  <p class="section-sub">A small JSON API, so another product can run an agent under AgentMeter and show the metered steps to its own users.
+    Interactive reference: <a href="/api/docs" target="_blank" rel="noopener">/api/docs</a>.</p>
+  <div class="card api">
+    <h3><span class="verb post">POST</span> /api/runs</h3>
+    <p>Start a run. Give <code>task_id</code> (a preset from <code>GET /api/tasks</code>) or <code>prompt</code> (your own task).</p>
+    <table class="tbl">
+      <tr><th>field</th><th>type</th><th>meaning</th></tr>
+      <tr><td><code>prompt</code></td><td>string ≤ 2000</td><td>Free-form Python coding task. The agent starts in an empty project and must write tests; the run counts as solved only if they pass and no test gaming is found.</td></tr>
+      <tr><td><code>task_id</code></td><td>string</td><td>A benchmark task with its own hidden check.</td></tr>
+      <tr><td><code>mode</code></td><td>"real" | "mock"</td><td><code>real</code> calls the model (costs money). <code>mock</code> replays a scripted agent with simulated costs.</td></tr>
+      <tr><td><code>compare</code></td><td>bool</td><td>Also run the plain agent on the same task (doubles the cost).</td></tr>
+      <tr><td><code>budget_usd</code></td><td>number</td><td>Hard cap per agent. The run stops before its next model call once this is reached. The server clamps it to its own maximum.</td></tr>
+      <tr><td><code>access_code</code></td><td>string</td><td>Required for <code>real</code> runs when the server sets one.</td></tr>
+    </table>
+    <pre class="code">→ 201 {"run_id": "3b9598134d41", "budget_usd": 0.05,
+       "status_url": "/api/runs/3b9598134d41",
+       "events_url": "/api/runs/3b9598134d41/events"}</pre>
+
+    <h3><span class="verb get">GET</span> /api/runs/{run_id}/events</h3>
+    <p>Server-sent events while the run is going. Event types:</p>
+    <ul>
+      <li><code>step</code>: <code>{arm, step, kind, model, cost, cost_total, loop_score, tests: [passed, total], action, observation, error, judge}</code></li>
+      <li><code>intervention</code>: <code>{arm, step, kind, reason}</code> where kind is <code>hint</code>, <code>restart</code>, <code>loop_stop</code>, <code>exact_stop</code> or <code>budget_stop</code></li>
+      <li><code>arm_done</code>: one agent finished, with <code>cost</code>, <code>status</code>, <code>check_passed</code>, <code>check_note</code></li>
+      <li><code>done</code>: the full final state (same shape as <code>GET /api/runs/{id}</code>)</li>
+    </ul>
+    <pre class="code">const es = new EventSource(`${HOST}/api/runs/${runId}/events`);
+es.addEventListener("step", e =&gt; {
+  const s = JSON.parse(e.data);
+  console.log(s.arm, s.step, s.kind, `$${s.cost}`, `loop ${s.loop_score}`);
+});
+es.addEventListener("done", e =&gt; { es.close(); render(JSON.parse(e.data)); });</pre>
+
+    <h3><span class="verb get">GET</span> /api/runs/{run_id}</h3>
+    <p>The whole run so far: per agent (<code>arms.agentmeter</code>, <code>arms.baseline</code>) its status, cost, tokens, forecast, steps, interventions and the final check. Use this to poll instead of streaming.</p>
+
+    <h3><span class="verb post">POST</span> /api/runs/{run_id}/cancel</h3>
+    <p>Stop a run before its next model call.</p>
+
+    <h3><span class="verb get">GET</span> /api/tasks · /api/results · /api/config</h3>
+    <p>Preset tasks, the benchmark numbers, and the server's limits (model, budget cap, rate limits). No secrets are ever returned.</p>
+
+    <h3>Limits on this server</h3>
+    <p id="api-limits" class="muted">Loading…</p>
+  </div>
+</section>
+</main>
+
+<footer>
+  <span>AgentMeter · a harness for AI coding agents · built by Yash Bodkhe</span>
+  <span class="muted">Costs are model API prices from LiteLLM. Simulated costs are marked as simulated.</span>
+</footer>
+<script src="/static/app.js"></script>
+</body>
+</html>
