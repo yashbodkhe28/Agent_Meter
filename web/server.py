@@ -106,12 +106,30 @@ def config():
     return {"real_model": runner.REAL_MODEL, "real_available": HAS_KEY,
             "access_code_required": bool(ACCESS_CODE),
             "max_run_budget_usd": MAX_RUN_BUDGET, "daily_budget_usd": DAILY_BUDGET,
-            "real_runs_per_hour": REAL_PER_HOUR, "max_concurrent_real": MAX_CONCURRENT_REAL}
+            "real_runs_per_hour": REAL_PER_HOUR, "max_concurrent_real": MAX_CONCURRENT_REAL,
+            "mock_budget_usd": MOCK_BUDGET, "max_prompt_chars": 2000}
 
 
 @app.get("/api/tasks")
 def tasks():
     return runner.preset_tasks()
+
+
+class ForecastRequest(BaseModel):
+    prompt: str | None = Field(None, max_length=2000)
+    task_id: str | None = None
+    mode: str = "real"
+
+
+@app.post("/api/forecast")
+def forecast(body: ForecastRequest):
+    """Cost and failure-risk estimate for the metered agent, from similar finished runs.
+    Free: no model is called. Returns method 'no_data' when there is not enough history."""
+    presets = {t["id"]: t for t in runner.preset_tasks()}
+    prompt = presets[body.task_id]["prompt"] if body.task_id in presets else (body.prompt or "").strip()
+    if not prompt:
+        raise HTTPException(400, "Give a prompt or a task_id.")
+    return runner.forecast_for(prompt, mock=body.mode == "mock")
 
 
 @app.get("/api/results")

@@ -347,3 +347,19 @@ def job_state(job_id, since=None):
     return {"job_id": job_id, "status": job["status"], "mode": job["mode"], "task": job["task"],
             "custom": bool(job["custom"]), "compare": bool(job["compare"]), "budget": job["budget"],
             "simulated": job["mode"] == "mock", "arms": arms}
+
+
+def forecast_for(prompt: str, mock: bool = False) -> dict:
+    from agentmeter import forecast as fc_mod
+    conn = db()
+    try:
+        runs = fc_mod.past_runs(conn, "mock-strong" if mock else REAL_MODEL)
+        fc = fc_mod.forecast(prompt, runs)
+    finally:
+        conn.close()
+    return {"p50": fc["p50_cost"], "p90": fc["p90_cost"], "p_fail": fc["p_fail"], "method": fc["method"],
+            "sample_size": len(runs),
+            # custom tasks are stored by local path: never send that to the browser
+            "similar": [{"task_id": "custom" if re.search(r"[\\/]", n["task_id"] or "") else n["task_id"],
+                         "sim": n["sim"], "cost": round(n["cost"] or 0, 5), "passed": n["passed"]}
+                        for n in fc["neighbors"]]}
