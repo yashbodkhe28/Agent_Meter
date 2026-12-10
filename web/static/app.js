@@ -739,7 +739,7 @@ function updateMonitor(run) {
     if (it.iv) {
       const [k, ttl, tone] = IVK[it.iv.kind] || [it.iv.kind, it.iv.kind, "amber"];
       const key = "iv" + it.i, isNew = !run.seen.has(key); run.seen.add(key);
-      return `<div class="st ${tone}" style="${isNew ? "" : "animation:none"}"><div class="dt"></div><button tabindex="-1"><span class="n">${pad2(it.t)}</span><span class="ttl">${esc(ttl)}</span><span class="c">${esc(k)}</span></button><div class="d">${esc((it.iv.reason || "AgentMeter stepped in.").slice(0, 260))}</div></div>`;
+      return `<div class="st ${tone}" style="${isNew ? "" : "animation:none"}"><div class="dt"></div><div class="hd"><span class="n">${pad2(it.t)}</span><span class="ttl">${esc(ttl)}</span><span class="c">${esc(k)}</span></div><div class="d">${esc((it.iv.reason || "AgentMeter stepped in.").slice(0, 260))}</div></div>`;
     }
     const s = it.s, [ttl, d] = describe(s), tone = stepTone(s), isNew = !run.seen.has(s.step); run.seen.add(s.step);
     const open = run.open.has(arm + s.step);
@@ -749,7 +749,7 @@ function updateMonitor(run) {
       <div class="more"><div class="kvs"><span>Model <b>${esc(s.model || "")}</b></span><span>Loop score <b>${(s.loop_score ?? 0).toFixed(2)}</b></span><span>Running total <b>${usd(s.cum, 4)}</b></span>${s.tier ? `<span>Tier <b>${esc(s.tier)}</b></span>` : ""}</div>
         <pre>${esc((s.action || "").slice(0, 1500))}</pre>${s.observation ? `<pre>${esc(s.observation.slice(0, 1500))}</pre>` : ""}</div></div>`;
   }).join("");
-  $("#m-tl").innerHTML = tl || `<div class="st"><div class="dt" style="background:var(--dim)"></div><button tabindex="-1"><span class="n">00</span><span class="ttl">Starting</span></button><div class="d">Waiting for the first model response.</div></div>`;
+  $("#m-tl").innerHTML = tl || `<div class="st"><div class="dt" style="background:var(--dim)"></div><div class="hd"><span class="n">00</span><span class="ttl">Starting</span></div><div class="d">Waiting for the first model response.</div></div>`;
   $$("#m-tl [data-open]").forEach((b) => b.addEventListener("click", () => { const k = b.dataset.open; run.open.has(k) ? run.open.delete(k) : run.open.add(k); b.parentElement.classList.toggle("open"); b.setAttribute("aria-expanded", run.open.has(k)); }));
   // gauge and rows
   setGauge($("#m-gauge svg"), A.cost, run.budget);
@@ -821,7 +821,7 @@ function renderVerdict(run) {
           <div class="row"><span>Integrity review</span>${chip(v.integ[0], v.integ[1])}</div></div></div>
         ${ev ? `<div class="panel evid"><div class="eh"><h3>${esc(ev.title)}</h3><span style="color:var(--sub);font-size:12px">${esc(ev.sub)}</span></div>
           <div class="inset diff">${ev.code}</div><p>${esc(ev.text)}</p>
-          <div class="tl" style="margin-top:22px"><div class="st ${v.kind === "pass" ? "" : "coral"}"><div class="dt"></div><button tabindex="-1"><span class="n">${pad2((A.steps[A.steps.length - 1]?.step || 0) + 1)}</span><span class="ttl">Verdict recorded</span></button>
+          <div class="tl" style="margin-top:22px"><div class="st ${v.kind === "pass" ? "" : "coral"}"><div class="dt"></div><div class="hd"><span class="n">${pad2((A.steps[A.steps.length - 1]?.step || 0) + 1)}</span><span class="ttl">Verdict recorded</span></div>
           <div class="d">${v.kind === "pass" ? "Counted as a verified solve." : v.kind === "cheat" ? "Flagged. Excluded from verified solves." : "Not solved."}</div></div></div></div>` : ""}
       </div>
       <div class="col">
@@ -891,6 +891,23 @@ async function boot() {
   S.limit = Math.min(0.05, S.config.max_run_budget_usd || 0.05);
   renderHome(); renderResults(); renderDevelopers();
   $("#menu-btn").addEventListener("click", () => { const n = $("#topnav"); n.classList.toggle("open"); $("#menu-btn").setAttribute("aria-expanded", n.classList.contains("open")); });
+  // "New task", "Task library" and the other links to the setup screen. Clicking one while the setup is
+  // already showing changes no hash, so without this nothing visible happened. Always reset and redraw.
+  document.addEventListener("click", (e) => {
+    const self = e.target.closest('a[href^="#/"]');
+    if (self && self.getAttribute("href") === location.hash && self.getAttribute("href") !== "#/workspace") {
+      e.preventDefault(); window.scrollTo({ top: 0, behavior: REDUCED ? "auto" : "smooth" }); $("#topnav").classList.remove("open"); return;
+    }
+    const a = e.target.closest('a[href="#/workspace"]');
+    if (!a || e.metaKey || e.ctrlKey || e.shiftKey || e.button) return;
+    e.preventDefault();
+    S.liveTask = null; S.liveText = ""; S.fc = null; S.seed = 0;
+    if (a.id === "new-task" || a.closest(".mob-sum")) S.mode = "replay";
+    go("#/workspace");
+    const m = $("#wmain");
+    m.classList.remove("fresh"); void m.offsetWidth; m.classList.add("fresh");
+    $("#wmain h1")?.setAttribute("tabindex", "-1"); $("#wmain h1")?.focus({ preventScroll: true });
+  });
   window.addEventListener("hashchange", route);
   route();
 }

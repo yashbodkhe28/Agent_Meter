@@ -314,7 +314,7 @@ pre.code .s { color: var(--mint); } pre.code .k { color: var(--peri); } pre.code
 @keyframes stin { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
 .st .dt { position: absolute; left: -35px; top: 9px; width: 10px; height: 10px; border-radius: 50%; background: var(--mint); box-shadow: 0 0 0 4px var(--panel); }
 .st.amber .dt { background: var(--amber); } .st.coral .dt { background: var(--coral); } .st.peri .dt { background: var(--peri); }
-.st > button { display: flex; width: 100%; text-align: left; background: none; border: 0; padding: 0; cursor: pointer; gap: 14px; align-items: baseline; }
+.st > button, .st > .hd { display: flex; width: 100%; text-align: left; background: none; border: 0; padding: 0; cursor: pointer; gap: 14px; align-items: baseline; }
 .st .n { font-weight: 600; font-size: 15.6px; font-variant-numeric: tabular-nums; min-width: 34px; }
 .st .ttl { font-weight: 600; font-size: 15.6px; flex: 1; }
 .st .c { font: 400 14.8px var(--mono); color: var(--mint); }
@@ -424,3 +424,10 @@ pre.code .s { color: var(--mint); } pre.code .k { color: var(--peri); } pre.code
   .main { padding: 0 16px calc(90px + env(safe-area-inset-bottom)); }
   .vhead h1 { font-size: 36px; }
 }
+
+/* redraw cue when the setup screen is opened again */
+#wmain.fresh > *:not(.crumbs) { animation: freshin .38s cubic-bezier(.2, .7, .2, 1) both; }
+#wmain.fresh > .vhead { animation-delay: 0s; } #wmain.fresh > .vgrid { animation-delay: .06s; }
+@keyframes freshin { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+#wmain h1:focus { outline: none; }
+@media (prefers-reduced-motion: reduce) { #wmain.fresh > * { animation: none !important; } }

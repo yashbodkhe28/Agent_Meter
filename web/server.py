@@ -229,4 +229,5 @@ app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
 @app.get("/")
 def index():
-    return FileResponse(STATIC / "index.html")
+    # no-cache: the page names versioned assets, so a stale copy would load an old app.js
+    return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
