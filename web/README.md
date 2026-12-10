@@ -43,15 +43,33 @@ python web/export_results.py
 | demo runs per hour per IP | 40 | `AGENTMETER_WEB_MOCK_RUNS_PER_HOUR` |
 | access code for live runs on the owner's key | none | `AGENTMETER_WEB_ACCESS_CODE` |
 
-**Who pays for a live run.** Replay and Demo are free for everyone. A live run is paid in one of three ways:
+**Who pays for a live run.** Replay and Demo are free for everyone. A live run is paid in one of these ways:
 
-1. **The visitor's own OpenAI key** (always offered). The key is checked with OpenAI for free (`GET /v1/models`), passed to the model calls of that run only, held in memory and dropped when the run ends. It is never written to the database, a log, the environment or the agent's shell, and error messages are scrubbed of it. These runs do not count against the daily budget.
-2. **An access code** that the owner gives out. The run uses the owner's key and counts against the daily budget. Offered only when `AGENTMETER_WEB_ACCESS_CODE` and `OPENAI_API_KEY` are both set.
-3. **The owner's key with no code**, only when no code is set and the request comes from the machine itself (`127.0.0.1`, no proxy header). A deployed copy never offers this.
+1. **A free run on the owner's key**, for anyone, while it lasts: `AGENTMETER_WEB_FREE_RUNS_PER_IP_DAY` runs per address per day (default 2), at most `AGENTMETER_WEB_FREE_RUN_CAP_USD` per agent (default $0.03). Before a run starts, the server reserves its worst case against `AGENTMETER_WEB_DAILY_BUDGET_USD`, so the day's total can never pass it. When it is used up, the page asks for the visitor's own key. Turn this off with `AGENTMETER_WEB_FREE_LIVE=0`, or by setting an access code.
+2. **The visitor's own OpenAI key.** Checked with OpenAI for free (`GET /v1/models`), passed to the model calls of that run only, held in memory and dropped when the run ends. Never written to the database, a log, the environment or the agent's shell; error messages are scrubbed of it. Does not count against the daily budget.
+3. **An access code** that the owner gives out (`AGENTMETER_WEB_ACCESS_CODE`), on the owner's key under the daily budget. Setting a code replaces the free runs.
+
+**How the owner's key is kept away from the agent.**
+- At start-up the server reads every secret, then deletes it from its environment, so nothing it starts (the agent's shell, tests, git, a git hook the agent writes) inherits it. The key is passed to each model call directly.
+- In the Docker image the server runs as root and every agent command runs as a separate `agent` user. That user cannot read the server's environment or memory (`/proc`), the database, or the data folder. Tested with a hostile-agent script: reading every process environment, process memory, the database, the whole disk, sudo/su, and a git hook all came back empty.
+- Set a monthly usage limit on the key in the OpenAI dashboard as a last line of defence, and rotate it after the review.
+
+**What works where.**
+
+| feature | deployed (Render) | local |
+| --- | --- | --- |
+| Home, Results, Developers pages | yes | yes |
+| Replay of recorded runs | yes | yes |
+| Demo (simulated, free) | yes | yes |
+| Live runs with AgentMeter's own agent | yes | yes |
+| OpenHands | recorded results only | live A/B through `bench/` (needs Docker Desktop) |
+| Benchmarks (`bench/`) | no, results are shown | yes |
+
+The agent-user isolation only applies in the Docker image (Linux). Run locally on Windows, the agent's commands run as you.
 
 - API keys are removed from the agent's shell environment. Any key-shaped text is redacted from everything sent to the browser.
 - The budget cap is enforced by wrapping the model clients. A run stops before its next model call once it reaches the cap.
-- **Known risk.** In live mode the agent runs shell commands inside the container. A hostile task could still try to read the server process's environment (the owner's key) or, while a run is active, its memory (a visitor's key), and send it somewhere. To be safest, deploy with no `OPENAI_API_KEY` at all, so the only keys are visitors' own. Visitors are told to use a key with a low limit and delete it afterwards. If you do set your key, keep it behind the access code, give it a low monthly limit, and rotate it after the review period.
+- **Remaining risk.** Isolation rests on Linux user permissions inside one container. A kernel or container escape would defeat it. A low-limit key you can delete keeps the worst case small.
 
 ## Deploy on Render (free)
 
@@ -65,13 +83,13 @@ Render's free web service costs $0. It sleeps after 15 minutes without traffic, 
    - Docker build context directory: `.` (the repo root)
    - Instance type: **Free**
 4. Environment variables:
-   - Nothing is needed for visitors to run live with their own key.
-   - Optional, to let invited reviewers run on your key: `OPENAI_API_KEY` (a new key with a low monthly limit) and `AGENTMETER_WEB_ACCESS_CODE` (a password you give them). Set both or neither.
+   - `OPENAI_API_KEY`: a new key with a monthly usage limit, used for the free runs. Leave it out to accept only visitors' own keys.
+   - Optional: `AGENTMETER_WEB_ACCESS_CODE`, if you prefer a password over free runs for everyone.
    - `AGENTMETER_RUN_BUDGET_USD` = `0.10`
    - `AGENTMETER_WEB_DAILY_BUDGET_USD` = `0.50`
 5. Click **Create Web Service**. The first build takes a few minutes. The site is then at `https://<name>.onrender.com`.
 
-Cost: $0 for hosting. Runs with a visitor's key cost you nothing. Runs with the access code cost about $0.01 to $0.02 of your OpenAI credit per agent, and the daily cap limits that to $0.50 a day.
+Cost: $0 for hosting. Runs with a visitor's key cost you nothing. Free runs cost about $0.01 of your OpenAI credit each, and the daily budget caps that at $0.50 a day.
 
 Test the image locally first:
 

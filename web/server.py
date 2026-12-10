@@ -22,6 +22,7 @@ from agentmeter.cli import load_dotenv  # noqa: E402
 load_dotenv()  # reads OPENAI_API_KEY and the spend caps from .env (never sent to the browser)
 
 import json  # noqa: E402
+import threading  # noqa: E402
 import re  # noqa: E402
 import urllib.error  # noqa: E402
 import urllib.request  # noqa: E402
@@ -52,8 +53,14 @@ MAX_CONCURRENT_REAL = int(env_float("AGENTMETER_WEB_MAX_CONCURRENT", 2))
 REAL_PER_HOUR = int(env_float("AGENTMETER_WEB_REAL_RUNS_PER_HOUR", 4))
 MOCK_PER_HOUR = int(env_float("AGENTMETER_WEB_MOCK_RUNS_PER_HOUR", 40))
 MOCK_BUDGET = 0.30  # simulated dollars
-ACCESS_CODE = os.environ.get("AGENTMETER_WEB_ACCESS_CODE", "")
-HAS_KEY = bool(os.environ.get("OPENAI_API_KEY"))
+# The runner has already taken every secret out of os.environ (see runner.SECRETS).
+ACCESS_CODE = runner.SECRETS.get("AGENTMETER_WEB_ACCESS_CODE", "")
+HAS_KEY = bool(runner.SERVER_KEY)
+# Free live runs on the owner's key, for everyone, until the daily budget is reserved or used.
+# Set AGENTMETER_WEB_FREE_LIVE=0 to turn this off (then the owner's key needs the access code).
+FREE_LIVE = os.environ.get("AGENTMETER_WEB_FREE_LIVE", "1") != "0" and not ACCESS_CODE
+FREE_RUN_CAP = min(env_float("AGENTMETER_WEB_FREE_RUN_CAP_USD", 0.03), MAX_RUN_BUDGET)  # per agent
+FREE_PER_IP_DAY = int(env_float("AGENTMETER_WEB_FREE_RUNS_PER_IP_DAY", 2))
 
 app = FastAPI(title="AgentMeter API", version="1.0",
               description="Run a coding agent under AgentMeter: metered steps, loop guard, "
@@ -125,6 +132,24 @@ def check_openai_key(key: str):
         raise HTTPException(403, f"This key cannot use {runner.REAL_MODEL}.")
 
 
+def need_own_key(message: str):
+    # 402 with a code the page uses to switch to "use your own key".
+    return HTTPException(402, {"code": "need_own_key", "message": message})
+
+
+_START = threading.Lock()  # owner-key runs: check the budget and register the run as one step
+
+
+def owner_left() -> float:
+    """What is left of today's owner budget after spent and in-flight worst cases."""
+    return max(0.0, DAILY_BUDGET - runner.spent_today_real() - runner.reserved_owner_usd())
+
+
+def free_runs_left(ip: str) -> int:
+    q, now = _hits["free:" + ip], time.time()
+    return max(0, FREE_PER_IP_DAY - sum(1 for t in q if t >= now - 86400))
+
+
 def is_local(request: Request) -> bool:
     # Behind a host's proxy the address comes from x-forwarded-for, so a deployed copy is never "local".
     return not request.headers.get("x-forwarded-for") and request.client is not None \
@@ -153,7 +178,9 @@ def config(request: Request):
             "byok": True,
             # The server's own key: with an access code, or with none when no code is set and you
             # are on the machine itself (never for a deployed copy).
-            "server_key_open": HAS_KEY and not ACCESS_CODE and is_local(request),
+            "free_live": FREE_LIVE and HAS_KEY, "free_run_cap_usd": FREE_RUN_CAP,
+            "free_left_usd": round(owner_left(), 4) if HAS_KEY else 0,
+            "free_runs_left": free_runs_left(client_ip(request)) if FREE_LIVE and HAS_KEY else 0,
             "mock_budget_usd": MOCK_BUDGET, "max_prompt_chars": 2000}
 
 
@@ -186,6 +213,14 @@ def results():
 
 @app.post("/api/runs", status_code=201)
 def create_run(body: RunRequest, request: Request):
+    try:
+        return _create_run(body, request, locked_box := [])
+    finally:
+        if locked_box and locked_box[0]:
+            _START.release()
+
+
+def _create_run(body: RunRequest, request: Request, locked_box: list):
     ip = client_ip(request)
     key = None
     presets = {t["id"]: t for t in runner.preset_tasks()}
@@ -204,25 +239,37 @@ def create_run(body: RunRequest, request: Request):
             raise HTTPException(429, "Too many demo runs from your address this hour.")
     else:
         key = (body.api_key or "").strip() or None
+        if not key:
+            _START.acquire()
+            locked_box.append(True)
         if key:
             if not KEY_SHAPE.fullmatch(key):
                 raise HTTPException(400, "That does not look like an OpenAI key. It starts with sk-.")
         else:
+            # The owner's key: a free run for anyone (FREE_LIVE), or with the access code.
             if not HAS_KEY:
-                raise HTTPException(403, "Live runs here need your own OpenAI key.")
+                raise need_own_key("Live runs here need your own OpenAI key.")
             code_ok = bool(ACCESS_CODE) and hmac.compare_digest((body.access_code or "").encode(),
                                                                 ACCESS_CODE.encode())
-            if not code_ok and not (not ACCESS_CODE and is_local(request)):
+            if not (code_ok or FREE_LIVE):
                 raise HTTPException(403, "Live runs need your own OpenAI key, or an access code from the owner.")
-            if runner.spent_today_real() >= DAILY_BUDGET:
-                raise HTTPException(429, f"The shared daily budget (${DAILY_BUDGET:.2f}) is used up. "
-                                         "You can still run with your own key.")
+            if not code_ok:
+                body.budget_usd = min(body.budget_usd, FREE_RUN_CAP)
+                if free_runs_left(ip) <= 0:
+                    raise need_own_key(f"You have used your {FREE_PER_IP_DAY} free live runs "
+                                                        "for today. Add your own OpenAI key to keep going.")
+            worst = round(min(body.budget_usd, MAX_RUN_BUDGET), 4) * (2 if body.compare else 1)
+            if worst > owner_left():
+                raise need_own_key("Today's free live budget is used up. "
+                                                    "Add your own OpenAI key to keep going.")
         if runner.active_real_jobs() >= MAX_CONCURRENT_REAL:
             raise HTTPException(429, "Other live runs are in progress. Try again in a minute.")
         if rate_limited("real:" + ip, REAL_PER_HOUR):
             raise HTTPException(429, f"Limit is {REAL_PER_HOUR} live runs per hour per address.")
         if key:
             check_openai_key(key)
+        elif not (ACCESS_CODE and body.access_code):
+            rate_limited("free:" + ip, 10**6, 86400)  # count this free run against the address
     # Mock costs are simulated (nothing is spent), so the demo gets room to show the whole mechanism.
     budget = MOCK_BUDGET if body.mode == "mock" else round(min(body.budget_usd, MAX_RUN_BUDGET), 4)
     job_id = runner.start_job(ip=ip, task_id=body.task_id, custom_text=(body.prompt or "").strip() or None,

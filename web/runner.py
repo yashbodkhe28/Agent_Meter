@@ -6,13 +6,18 @@ on top of it lives here:
   mix with benchmark data;
 - a hard budget cap and a cancel switch per run, enforced by wrapping the model
   clients (a run that reaches its cap stops before its next model call);
-- secret scrubbing: API keys are removed from the agent's shell environment and
-  redacted from anything sent to a browser.
+- secret scrubbing: API keys are taken out of this process's environment at
+  start-up (so no child process, git hook or agent command inherits them) and
+  redacted from anything sent to a browser;
+- on Linux as root (the Docker image), every agent command, test and git call runs
+  as a separate unprivileged user, which cannot read the server's memory,
+  environment or files, so it cannot get at the owner's key.
 """
 import json
 import os
 import re
 import sqlite3
+import subprocess
 import threading
 import time
 import uuid
@@ -24,19 +29,26 @@ DATA = Path(os.environ.get("AGENTMETER_WEB_DATA", WEB / "data"))
 DB_PATH = DATA / "web.db"
 CUSTOM_DIR = DATA / "custom_tasks"
 
+SECRET_NAME = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD|ACCESS_CODE)", re.I)
+# Read every secret once, then remove it from os.environ. Child processes (the agent's shell,
+# tests, git and any git hook the agent writes) inherit os.environ, so after this they get nothing.
+SECRETS = {k: v for k, v in os.environ.items() if SECRET_NAME.search(k) and v}
+for _k in SECRETS:
+    os.environ.pop(_k, None)
+SERVER_KEY = SECRETS.get("OPENAI_API_KEY") or None
+
 from agentmeter import orchestrator, workspace  # noqa: E402
 from agentmeter.config import TASKS_DIR  # noqa: E402
 from agentmeter.db import connect  # noqa: E402
 
 REAL_MODEL = os.environ.get("AGENTMETER_WEB_MODEL", "gpt-5-mini")
 MOCK_DELAY = float(os.environ.get("AGENTMETER_WEB_MOCK_DELAY", "0.7"))
-SECRET_NAME = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD|ACCESS_CODE)", re.I)
 
 
 # ---- secrets ----------------------------------------------------------------
 
 def secret_values():
-    return [v for k, v in os.environ.items() if SECRET_NAME.search(k) and v and len(v) >= 8]
+    return [v for v in SECRETS.values() if len(v) >= 8]
 
 
 _KEY_SHAPES = re.compile(r"sk-[A-Za-z0-9_\-]{16,}|AIza[0-9A-Za-z_\-]{20,}")
@@ -61,6 +73,60 @@ class SafeWorkspace(workspace.Workspace):
             if SECRET_NAME.search(k):
                 self.env.pop(k)
 
+
+# ---- run the agent as another user (Docker / Linux as root) --------------------
+AGENT_USER = os.environ.get("AGENTMETER_AGENT_USER", "agent")
+
+
+def _agent_account():
+    if os.name != "posix" or os.geteuid() != 0:
+        return None
+    import pwd
+    try:
+        return pwd.getpwnam(AGENT_USER)
+    except KeyError:
+        return None
+
+
+AGENT = _agent_account()
+ISOLATED = AGENT is not None
+
+
+def _clean_env():
+    return {k: v for k, v in os.environ.items() if not SECRET_NAME.search(k)}
+
+
+def _give_to_agent(path):
+    for root, dirs, files in os.walk(path):
+        for n in [root, *(os.path.join(root, d) for d in dirs), *(os.path.join(root, f) for f in files)]:
+            try:
+                os.chown(n, AGENT.pw_uid, AGENT.pw_gid, follow_symlinks=False)
+            except OSError:
+                pass
+
+
+class _AgentSubprocess:
+    """Stands in for the subprocess module inside agentmeter.workspace. Every command the workspace
+    runs gets an environment with no secrets; when ISOLATED it also runs as the agent user, after the
+    workspace folder is handed to that user."""
+
+    def __getattr__(self, name):
+        return getattr(subprocess, name)
+
+    def run(self, *a, **kw):
+        env = dict(kw.get("env") or os.environ)
+        for k in [k for k in env if SECRET_NAME.search(k)]:
+            env.pop(k)
+        kw["env"] = env
+        cwd = kw.get("cwd")
+        if ISOLATED and cwd:
+            _give_to_agent(cwd)
+            env["HOME"] = str(cwd)
+            kw.update(user=AGENT.pw_uid, group=AGENT.pw_gid, extra_groups=[], umask=0o077)
+        return subprocess.run(*a, **kw)
+
+
+workspace.subprocess = _AgentSubprocess()
 
 # Point the harness at the web app's own workspace folder and safe workspace.
 workspace.WORKSPACES_DIR = DATA / "workspaces"
@@ -135,7 +201,7 @@ def _patch_litellm():
     orig = litellm.completion
 
     def completion(*a, **kw):
-        k = getattr(_key, "v", None)
+        k = getattr(_key, "v", None) or SERVER_KEY
         if k:
             kw["api_key"] = k
         return orig(*a, **kw)
@@ -220,6 +286,11 @@ def db():
 def init_db():
     DATA.mkdir(parents=True, exist_ok=True)
     conn = db()
+    if ISOLATED:  # the agent may pass through the data folder to its workspace, but not read the database
+        os.chmod(DATA, 0o711)
+        (DATA / "workspaces").mkdir(exist_ok=True)
+        os.chmod(DATA / "workspaces", 0o711)
+        os.chmod(DB_PATH, 0o600)
     conn.executescript("""
     CREATE TABLE IF NOT EXISTS web_job (
       id TEXT PRIMARY KEY, created_at REAL, ip TEXT, task TEXT, custom INTEGER,
@@ -257,6 +328,14 @@ JOBS = {}       # job_id -> {"ctx": {arm: Ctx}, "threads": [...]}
 LOCK = threading.Lock()
 
 
+def reserved_owner_usd():
+    """Worst case still to come from runs on the owner's key that are in progress."""
+    with LOCK:
+        return sum(max(0.0, c.cap - c.spent) for j in JOBS.values()
+                   if j["mode"] == "real" and not j.get("byok") and any(t.is_alive() for t in j["threads"])
+                   for c in j["ctx"].values())
+
+
 def active_real_jobs():
     with LOCK:
         return sum(1 for j in JOBS.values() if j["mode"] == "real" and any(t.is_alive() for t in j["threads"]))
@@ -278,7 +357,7 @@ def start_job(*, ip, task_id=None, custom_text=None, mode="mock", compare=True, 
         conn.execute("INSERT INTO web_byok_job VALUES (?)", (job_id,))
     conn.commit()
     conn.close()
-    job = {"mode": mode, "ctx": {}, "threads": [], "task_ref": task_ref}
+    job = {"mode": mode, "ctx": {}, "threads": [], "task_ref": task_ref, "byok": bool(api_key)}
     for arm in arms:
         ctx = Ctx(budget, mode == "mock", api_key if mode == "real" else None)
         job["ctx"][arm] = ctx

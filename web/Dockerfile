@@ -9,8 +9,11 @@ RUN pip install --no-cache-dir --default-timeout=120 --retries 10 -r web/require
 COPY agentmeter/ agentmeter/
 COPY bench/tasks/ bench/tasks/
 COPY web/ web/
-RUN useradd -m app && mkdir -p /app/web/data && chown -R app /app/web/data
-USER app
+# The server runs as root inside the container and holds the keys. Every command the agent runs
+# (its shell, tests, git) runs as the unprivileged "agent" user, which cannot read the server's
+# environment, memory or database. See web/runner.py (_AgentSubprocess).
+RUN useradd --no-create-home --shell /usr/sbin/nologin agent \
+ && mkdir -p /app/web/data/workspaces && chmod 711 /app/web/data /app/web/data/workspaces
 ENV PYTHONUNBUFFERED=1 AGENTMETER_WEB_DATA=/app/web/data
 EXPOSE 8000
 CMD ["sh", "-c", "uvicorn web.server:app --host 0.0.0.0 --port ${PORT:-8000} --proxy-headers --forwarded-allow-ips='*'"]

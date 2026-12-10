@@ -223,7 +223,7 @@ function renderResults() {
       <div class="tscroll"><table class="t"><tr><th>Configuration</th><th>Solved</th><th>Flags</th><th class="r">Spend</th></tr>
       <tr><td>OpenHands</td><td>${oh.arms.baseline.passed} / ${oh.arms.baseline.runs}</td><td>${oh.arms.baseline.gaming_caught}</td><td class="r">${usd(oh.arms.baseline.cost, 4)}</td></tr>
       <tr><td>With AgentMeter</td><td>${oh.arms.agentmeter.passed} / ${oh.arms.agentmeter.runs}</td><td>${oh.arms.agentmeter.gaming_caught}</td><td class="r">${usd(oh.arms.agentmeter.cost, 4)}</td></tr></table></div>
-      <p class="small-note">Routing differed between the two experiments.</p></div>
+      <p class="small-note">Recorded results. Routing differed between the two experiments. OpenHands runs inside its own Docker sandbox, so it was run on a development machine and is not available as a live run on this site. Live runs here use AgentMeter’s own agent.</p></div>
   </div>
   <div class="panel findings reveal" style="margin-bottom:56px">
     <div class="fh"><div><h3>Integrity findings</h3><p style="color:var(--sub);margin:0 0 26px;font-size:14px">Grouped by task. Expand a finding to inspect individual attempts.</p></div>${chip(g.length + " flagged runs", "coral")}</div>
@@ -299,10 +299,12 @@ es.addEventListener(<span class="s">"done"</span>, () => {
           <div class="row"><span>Daily budget on the owner’s key</span><b class="num">${usd(C.daily_budget_usd, 2)}</b></div>
           <div class="row"><span>Live runs per hour per address</span><b class="num">${C.real_runs_per_hour ?? "–"}</b></div>
           <div class="row"><span>Live runs at the same time</span><b class="num">${C.max_concurrent_real ?? "–"}</b></div>
+          <div class="row"><span>Free live runs per address per day</span><b class="num">${C.free_live ? (C.free_runs_left ?? "–") + " left" : "Not offered"}</b></div>
+          <div class="row"><span>Free run cap per agent</span><b class="num">${C.free_live ? usd(C.free_run_cap_usd) : "–"}</b></div>
           <div class="row"><span>Live runs with your own key</span><b>Yes</b></div>
           <div class="row"><span>Live runs with an access code</span><b>${C.access_code_enabled ? "Yes" : "Not offered"}</b></div>
         </div>
-        <h3>Errors</h3><div class="errlist"><code>400</code><span>Bad body, for example both task_id and prompt.</span><code>401</code><span>OpenAI did not accept the api_key.</span><code>403</code><span>Live run with no api_key and no valid access code.</span><code>429</code><span>A rate limit or the daily budget was reached.</span><code>502</code><span>OpenAI could not be reached to check the key.</span></div></section>
+        <h3>Errors</h3><div class="errlist"><code>400</code><span>Bad body, for example both task_id and prompt.</span><code>401</code><span>OpenAI did not accept the api_key.</span><code>402</code><span>The free allowance is used up (detail.code is need_own_key). Send api_key.</span><code>403</code><span>Live run with no api_key and no valid access code.</span><code>429</code><span>A rate limit or the daily budget was reached.</span><code>502</code><span>OpenAI could not be reached to check the key.</span></div></section>
     </div>
     <div class="codecol">
       <div class="panel"><div class="codehead"><span>Request<span class="lang">cURL</span></span><button class="copy" id="copy-curl">Copy ${ic("copy", "width:16px;height:16px")}</button></div>
@@ -398,17 +400,32 @@ function liveSetupHTML() {
   <div class="col setup-side"><div class="panel fc" id="fc-card">${fcHTML()}</div><div class="panel" id="similar">${similarHTML()}</div></div></div>`;
 }
 // Who pays for a live run. Your own key is the default: the page never stores it (memory only, this tab).
+function freeOpen() {
+  const C = S.config;
+  return !!(C.free_live && C.free_runs_left > 0 && C.free_left_usd >= (C.free_run_cap_usd || 0.03) * (S.compare ? 2 : 1));
+}
 function payOptions() {
-  const C = S.config, o = [{ id: "own", label: "My OpenAI key", icon: "key" }];
-  if (C.access_code_enabled) o.push({ id: "code", label: "Access code", icon: "lock" });
-  if (C.server_key_open) o.push({ id: "server", label: "This computer’s key", icon: "chip" });
+  const C = S.config, o = [];
+  if (freeOpen()) o.push({ id: "free", label: "Free run" });
+  o.push({ id: "own", label: "My OpenAI key" });
+  if (C.access_code_enabled) o.push({ id: "code", label: "Access code" });
   return o;
+}
+function freeEndedNote() {
+  const C = S.config;
+  if (!C.free_live || freeOpen()) return "";
+  const why = C.free_runs_left <= 0 ? "You have used today’s free live runs." : "Today’s free live budget is used up.";
+  return `<div class="callout amber" style="margin:0 0 16px"><b>${why}</b> Add your own OpenAI key below to keep going. Replay and Demo stay free.</div>`;
 }
 function payHTML(pays) {
   const tabs = pays.length > 1 ? `<div class="paytabs" role="radiogroup" aria-label="Who pays">${pays.map((p) =>
     `<button role="radio" aria-checked="${S.pay === p.id}" class="${S.pay === p.id ? "on" : ""}" data-pay="${p.id}">${esc(p.label)}</button>`).join("")}</div>` : "";
   let body;
-  if (S.pay === "own") body = `
+  if (S.pay === "free") body = `
+      <p class="why-s" style="margin-top:0"><b style="color:var(--text)">This one is on us.</b> You have ${S.config.free_runs_left} free live run${S.config.free_runs_left === 1 ? "" : "s"} left today, up to ${usd(S.config.free_run_cap_usd)} per agent. No key needed.</p>
+      <p class="why-s">Free runs share a small daily budget. When it runs out, you can keep going with your own OpenAI key.</p>`;
+  else if (S.pay === "own") body = `${freeEndedNote()}`;
+  if (S.pay === "own") body += `
       <div class="keyrow"><label for="api-key" class="sr">Your OpenAI API key</label>
         <input id="api-key" type="${S.showKey ? "text" : "password"}" value="${esc(S.apiKey)}" placeholder="sk-…" autocomplete="off" spellcheck="false" autocapitalize="off" data-lpignore="true">
         <button class="btn sm" id="key-show" type="button" aria-pressed="${S.showKey}">${S.showKey ? "Hide" : "Show"}</button>
@@ -421,8 +438,8 @@ function payHTML(pays) {
   else if (S.pay === "code") body = `
       <div class="keyrow"><label for="access" class="sr">Access code</label><input type="password" id="access" value="${esc(S.access)}" placeholder="Access code" autocomplete="off" spellcheck="false"></div>
       <p class="why-s">The owner gives this code to people they invite. Runs then use the owner’s key, with a shared daily limit of ${usd(S.config.daily_budget_usd || 0.5, 2)} for everyone together.</p>`;
-  else body = `<p class="why-s">You are on the machine that runs AgentMeter, so it can use the key in its own settings. A deployed copy never offers this option.</p>`;
-  return `<div class="panel paybox" style="margin-top:24px"><div class="th"><h2>Who pays for this run</h2>${chip(S.pay === "own" ? "Your key" : S.pay === "code" ? "Owner’s key" : "Local key", S.pay === "own" ? "mint" : "amber")}</div>${tabs}${body}</div>`;
+  const tag = { free: ["Free", "mint"], own: ["Your key", "peri"], code: ["Owner’s key", "amber"] }[S.pay];
+  return `<div class="panel paybox" style="margin-top:24px"><div class="th"><h2>Who pays for this run</h2>${chip(tag[0], tag[1])}</div>${tabs}${body}</div>`;
 }
 function keyLooksOk() { return /^sk-[A-Za-z0-9_\-]{20,250}$/.test(S.apiKey.trim()); }
 function keyStateText() {
@@ -511,18 +528,19 @@ function reviewPaidRun() {
   if (!text) { toast("Describe a task first, or browse the presets.", true); $("#live-text").focus(); return; }
   if (S.pay === "own" && !keyLooksOk()) { toast("Paste your OpenAI key first. It starts with sk-.", true); $("#api-key")?.focus(); return; }
   if (S.pay === "code" && !S.access.trim()) { toast("Type the access code first.", true); $("#access")?.focus(); return; }
-  const combined = S.limit * (S.compare ? 2 : 1);
+  const lim = S.pay === "free" ? Math.min(S.limit, S.config.free_run_cap_usd || 0.03) : S.limit;
+  const combined = lim * (S.compare ? 2 : 1);
   modal(`<div class="label">Review paid run</div><h2>Start a live run?</h2>
-    <p>This calls ${esc(S.config.real_model || "gpt-5-mini")} and spends real money ${S.pay === "own" ? "from <b>your</b> OpenAI key" : "from the owner’s OpenAI key"}.${S.pay === "own" ? " The key is checked with OpenAI for free first, used for this run only, and then forgotten." : ""}</p>
+    <p>This calls ${esc(S.config.real_model || "gpt-5-mini")} and spends real money ${S.pay === "own" ? "from <b>your</b> OpenAI key" : S.pay === "free" ? "from the free daily allowance (you pay nothing)" : "from the owner’s OpenAI key"}.${S.pay === "own" ? " The key is checked with OpenAI for free first, used for this run only, and then forgotten." : ""}</p>
     <div class="rows"><div class="row"><span>Task</span><b>${esc(S.liveTask ? title(S.liveTask) : text.slice(0, 48) + (text.length > 48 ? "…" : ""))}</b></div>
     <div class="row"><span>Agents</span><b>${S.compare ? "AgentMeter and plain agent" : "AgentMeter only"}</b></div>
-    <div class="row"><span>Limit per agent</span><b class="num">${usd(S.limit)}</b></div>
-    <div class="row"><span>Paid by</span><b>${S.pay === "own" ? "Your key" : S.pay === "code" ? "Owner’s key (access code)" : "This computer’s key"}</b></div>
+    <div class="row"><span>Limit per agent</span><b class="num">${usd(lim)}</b></div>
+    <div class="row"><span>Paid by</span><b>${S.pay === "own" ? "Your key" : S.pay === "code" ? "Owner’s key (access code)" : "Free allowance"}</b></div>
     <div class="row"><span>Most this can cost</span><b class="num" style="color:var(--amber)">${usd(combined)}</b></div></div>
-    <div class="acts"><button class="btn" data-close>Cancel</button><button class="btn primary" id="go-paid">Start paid run ${ic("arrow")}</button></div>`);
+    <div class="acts"><button class="btn" data-close>Cancel</button><button class="btn primary" id="go-paid">${S.pay === "free" ? "Start free run" : "Start paid run"} ${ic("arrow")}</button></div>`);
   $("#go-paid").addEventListener("click", () => {
     closeModal();
-    const body = { mode: "real", compare: S.compare, budget_usd: S.limit };
+    const body = { mode: "real", compare: S.compare, budget_usd: S.pay === "free" ? Math.min(S.limit, S.config.free_run_cap_usd || 0.03) : S.limit };
     if (S.pay === "own") body.api_key = S.apiKey.trim();
     if (S.pay === "code") body.access_code = S.access.trim();
     if (S.liveTask) body.task_id = S.liveTask; else body.prompt = text;
@@ -604,10 +622,20 @@ async function startServerRun(body) {
   try { r = await fetch("/api/runs", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }); }
   catch (e) { return toast("Could not reach the server.", true); }
   const data = await r.json().catch(() => ({}));
-  if (!r.ok) return toast(typeof data.detail === "string" ? data.detail : "The server refused the run.", true);
+  if (!r.ok) {
+    const d = data.detail;
+    if (d && d.code === "need_own_key") {  // the free allowance ran out: switch to "use your own key"
+      try { S.config = await (await fetch("/api/config")).json(); } catch (e) {}
+      S.pay = "own"; if (location.hash.startsWith("#/workspace")) renderSetup();
+      setTimeout(() => $("#api-key")?.focus(), 50);
+      return toast(d.message, true);
+    }
+    return toast(typeof d === "string" ? d : "The server refused the run.", true);
+  }
   const arms = body.compare ? ARMS : ["agentmeter"];
   const preset = body.task_id && S.tasks.find((t) => t.id === body.task_id);
   const run = newRun(body.mode, body.task_id || null, preset ? preset.prompt : body.prompt, arms, data.budget_usd, data.run_id);
+  if (body.mode === "real") fetch("/api/config").then((x) => x.json()).then((c) => (S.config = c)).catch(() => {});
   run.model = body.mode === "mock" ? "Scripted agent" : S.config.real_model || "gpt-5-mini";
   go(`#/workspace/run/${run.id}`);
   const es = new EventSource(data.events_url);
