@@ -24,6 +24,13 @@ ARMS = tuple(ARMS_OFF)
 DEFAULT_ARMS = ("baseline", "agentmeter")
 
 
+def _runner(agent):
+    if agent == "openhands":
+        from .adapters.openhands import run_task_openhands
+        return run_task_openhands
+    return run_task
+
+
 def load_dotenv():
     """Read KEY=VALUE lines from .env in the repo root (git-ignored) into the environment."""
     env_file = TASKS_DIR.parent.parent / ".env"
@@ -92,7 +99,9 @@ def main(argv=None):
     r.add_argument("task")
     r.add_argument("--arm", choices=ARMS, default="agentmeter")
     r.add_argument("--model", default="mock")
+    r.add_argument("--agent", choices=("native", "openhands"), default="native")
     ab = sub.add_parser("ab")
+    ab.add_argument("--agent", choices=("native", "openhands"), default="native")
     ab.add_argument("--tasks", default="all")
     ab.add_argument("--model", default="mock")
     ab.add_argument("--arms", default=",".join(DEFAULT_ARMS),
@@ -116,7 +125,7 @@ def main(argv=None):
             print(t)
     elif a.cmd == "run":
         print(f"Running {a.task} [{a.arm}] with {a.model}")
-        run_id = run_task(conn, a.task, a.arm, a.model, on_step=_progress)
+        run_id = _runner(a.agent)(conn, a.task, a.arm, a.model, on_step=_progress)
         r = conn.execute("SELECT * FROM run WHERE id=?", (run_id,)).fetchone()
         print(f"  -> {r['status']}, check {'PASS' if r['check_passed'] else 'fail'}, "
               f"{r['steps']} steps, ${r['total_cost_usd']:.4f}  ({r['stop_reason']})")
@@ -137,7 +146,7 @@ def main(argv=None):
                     quota_hit = True
                     break
                 print(f"  seed {seed} {t} [{arm}] ...", flush=True)
-                run_id = run_task(conn, t, arm, a.model, batch_id=batch_id, seed=seed)
+                run_id = _runner(a.agent)(conn, t, arm, a.model, batch_id=batch_id, seed=seed)
                 r = conn.execute("SELECT status, stop_reason FROM run WHERE id=?", (run_id,)).fetchone()
                 if r["status"] == "error" and "RateLimit" in (r["stop_reason"] or ""):
                     quota_hit = True

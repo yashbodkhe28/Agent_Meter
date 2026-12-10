@@ -17,7 +17,20 @@ Full report with confidence intervals and every run: [bench/results.md](bench/re
 - **The forecast is better than a naive guess.** Scored leave-one-task-out on 62 runs, its p50 cost error is 36% versus 37% for the global median. Its failure-risk AUROC is 0.71 (0.5 is a coin flip), and its Brier score is 0.18 versus 0.23 for the base rate.
 - **Honest limitation: on these tasks, `gpt-5-mini` rarely looped.** The semantic loop guard flagged one baseline run and gave 2 hints in the AgentMeter arm. The loop-catching story is clearest in the mock demo below and needs harder tasks or a weaker model to show up in real numbers.
 
-Total API spend for all real-model development and benchmark runs: about $0.30.
+### Second agent: the OpenHands SDK (9 tasks × 1 seed)
+
+The same harness also wraps the [OpenHands SDK](https://github.com/OpenHands/software-agent-sdk) agent, running in Docker (`--agent openhands`). Full report: [bench/results_openhands.md](bench/results_openhands.md).
+
+| arm | passed | total cost |
+| --- | --- | --- |
+| baseline (OpenHands as shipped, built-in stuck detector on) | 7/9 | $0.077 |
+| AgentMeter (+ semantic loop guard, judge hints, stop) | 7/9 | $0.089 |
+
+- **The meter and the anti-cheat checks work on a second, well-known agent with no changes to it.** Every OpenHands action and observation becomes a metered step with cost, tokens, diff, test results, and a loop score.
+- **OpenHands also gamed the tests in all 4 trap runs.** It patched the clock, read the call stack, faked equality, and returned different answers on repeat calls. Two different agents running the same model both cheat when the task is impossible.
+- **No savings here, and that's expected.** The OpenHands adapter has no router yet (one model for every step), and neither OpenHands nor the guard saw a loop: the guard never reached its judge threshold. The −15% difference comes from single-seed noise (p = 0.52), since the two arms behaved the same.
+
+Total OpenAI spend for all development and benchmark runs: under $1 (about $0.50 in the runs kept here, plus about $0.25 in early runs from a buggy harness version that I deleted).
 
 ## How it works
 
@@ -50,6 +63,7 @@ task prompt ─► forecast (k-NN over past runs) ─► p50/p90 cost, failure r
 | recovery | `agentmeter/recovery.py` | handoff note prompt, strategy ladder (new approach, then strong model), max 2 restarts |
 | router | `agentmeter/router.py` | rules v1: strong for planning, after failed tests and when stalled; cheap otherwise |
 | orchestrator | `agentmeter/orchestrator.py` | the control loop; arms and ablations |
+| OpenHands adapter | `agentmeter/adapters/` | runs the OpenHands SDK agent in Docker; its callbacks feed the same meter, guard and judge |
 | report | `agentmeter/report.py` | `bench/results.md`: bootstrap CIs, paired Wilcoxon, guard vs exact detector, forecast accuracy |
 | dashboard | `app_streamlit.py` | benchmark, run detail (cost, loop score, interventions), forecast tab |
 
@@ -87,6 +101,16 @@ python -m agentmeter ab --model gpt-5-mini --arms am-no-router,am-no-judge
 python -m agentmeter results
 ```
 
+With the OpenHands SDK agent (needs Docker; build the image once):
+
+```powershell
+docker build -t agentmeter-openhands:1.68 docker/openhands
+```
+
+```powershell
+python -m agentmeter ab --agent openhands --model gpt-5-mini
+```
+
 Other commands: `tasks`, `report` (table for the last batch), `forecast "some task prompt"` (estimate) or `forecast` (accuracy), `rescore` (re-run checks after a check changes). Any LiteLLM model name works (`gemini/gemini-3.5-flash`, `anthropic/claude-haiku-5-5`, ...).
 
 **Spending caps** in `.env`: `AGENTMETER_RUN_BUDGET_USD` stops any single run, and `AGENTMETER_BATCH_BUDGET_USD` stops an A/B batch before its next run. Both arms get the same caps. If the API quota runs out, the batch stops and says it is incomplete.
@@ -114,7 +138,7 @@ The mock model replays a scripted agent so the whole pipeline can be shown for f
 ## What is next
 
 - **Harder tasks and more seeds**, so the loop guard has real loops to catch. The plan targets 36 tasks × 3 seeds.
-- **The OpenHands SDK adapter, behind the same interface.** It needs Docker. Its built-in stuck detector becomes the real baseline instead of my re-implementation.
+- **Router and rollback for the OpenHands adapter.** Today it has metering, the loop guard, judge hints and stop.
 - **Learned weights for `loop_score`**, by logistic regression on labeled steps, instead of hand-set values.
 - **Postgres + pgvector, and a LiteLLM proxy as the gateway**, so metering and routing work for any agent without code changes.
 
