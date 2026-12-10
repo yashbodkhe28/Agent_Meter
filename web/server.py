@@ -21,7 +21,13 @@ from agentmeter.cli import load_dotenv  # noqa: E402
 
 load_dotenv()  # reads OPENAI_API_KEY and the spend caps from .env (never sent to the browser)
 
+import json  # noqa: E402
+import re  # noqa: E402
+import urllib.error  # noqa: E402
+import urllib.request  # noqa: E402
+
 from fastapi import FastAPI, HTTPException, Request  # noqa: E402
+from fastapi.exceptions import RequestValidationError  # noqa: E402
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse  # noqa: E402
 from fastapi.staticfiles import StaticFiles  # noqa: E402
 from pydantic import BaseModel, Field  # noqa: E402
@@ -92,7 +98,44 @@ class RunRequest(BaseModel):
                                           "'mock' replays a scripted agent with simulated costs (free)")
     compare: bool = Field(True, description="Also run the plain agent (no AgentMeter) on the same task")
     budget_usd: float = Field(0.05, gt=0, description="Hard cap per agent, in USD")
-    access_code: str | None = Field(None, description="Needed for real-model runs when the server sets one")
+    access_code: str | None = Field(None, description="Use the server's own key (needs the code the owner gave you)")
+    api_key: str | None = Field(None, max_length=300, description=(
+        "Your own OpenAI key, for mode 'real'. Used only for this run, held in memory, never stored, "
+        "logged or sent back. You pay OpenAI for the calls, at most budget_usd per agent."))
+
+
+KEY_SHAPE = re.compile(r"sk-[A-Za-z0-9_\-]{20,250}")
+
+
+def check_openai_key(key: str):
+    """Free check (lists models, no tokens used). Raises HTTPException with a plain reason."""
+    req = urllib.request.Request("https://api.openai.com/v1/models", headers={"Authorization": f"Bearer {key}"})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            ids = {m.get("id") for m in json.load(r).get("data", [])}
+    except urllib.error.HTTPError as e:
+        if e.code == 401:
+            raise HTTPException(401, "OpenAI did not accept that key. Check that you copied all of it.")
+        if e.code == 429:
+            raise HTTPException(402, "OpenAI says this key has no credit left or is rate limited.")
+        raise HTTPException(502, f"OpenAI answered {e.code} when checking the key. Try again.")
+    except Exception:
+        raise HTTPException(502, "Could not reach OpenAI to check the key. Try again.")
+    if ids and runner.REAL_MODEL not in ids:
+        raise HTTPException(403, f"This key cannot use {runner.REAL_MODEL}.")
+
+
+def is_local(request: Request) -> bool:
+    # Behind a host's proxy the address comes from x-forwarded-for, so a deployed copy is never "local".
+    return not request.headers.get("x-forwarded-for") and request.client is not None \
+        and request.client.host in ("127.0.0.1", "::1", "localhost")
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(request: Request, exc: RequestValidationError):
+    # FastAPI echoes the rejected input by default; that could send a key back. Report only where and why.
+    return JSONResponse({"detail": [{"loc": e.get("loc"), "msg": e.get("msg")} for e in exc.errors()]},
+                        status_code=422)
 
 
 @app.get("/api/health")
@@ -101,12 +144,16 @@ def health():
 
 
 @app.get("/api/config")
-def config():
+def config(request: Request):
     """What the server allows. Never contains secrets."""
-    return {"real_model": runner.REAL_MODEL, "real_available": HAS_KEY,
-            "access_code_required": bool(ACCESS_CODE),
+    return {"real_model": runner.REAL_MODEL, "real_available": True, "server_key_available": HAS_KEY,
+            "access_code_required": bool(ACCESS_CODE), "access_code_enabled": bool(ACCESS_CODE) and HAS_KEY,
             "max_run_budget_usd": MAX_RUN_BUDGET, "daily_budget_usd": DAILY_BUDGET,
             "real_runs_per_hour": REAL_PER_HOUR, "max_concurrent_real": MAX_CONCURRENT_REAL,
+            "byok": True,
+            # The server's own key: with an access code, or with none when no code is set and you
+            # are on the machine itself (never for a deployed copy).
+            "server_key_open": HAS_KEY and not ACCESS_CODE and is_local(request),
             "mock_budget_usd": MOCK_BUDGET, "max_prompt_chars": 2000}
 
 
@@ -140,6 +187,7 @@ def results():
 @app.post("/api/runs", status_code=201)
 def create_run(body: RunRequest, request: Request):
     ip = client_ip(request)
+    key = None
     presets = {t["id"]: t for t in runner.preset_tasks()}
     if bool(body.task_id) == bool(body.prompt and body.prompt.strip()):
         raise HTTPException(400, "Give exactly one of task_id or prompt.")
@@ -155,20 +203,31 @@ def create_run(body: RunRequest, request: Request):
         if rate_limited("mock:" + ip, MOCK_PER_HOUR):
             raise HTTPException(429, "Too many demo runs from your address this hour.")
     else:
-        if not HAS_KEY:
-            raise HTTPException(503, "This server has no model API key, so only mock runs work.")
-        if ACCESS_CODE and not hmac.compare_digest((body.access_code or "").encode(), ACCESS_CODE.encode()):
-            raise HTTPException(403, "Real-model runs need an access code on this server.")
+        key = (body.api_key or "").strip() or None
+        if key:
+            if not KEY_SHAPE.fullmatch(key):
+                raise HTTPException(400, "That does not look like an OpenAI key. It starts with sk-.")
+        else:
+            if not HAS_KEY:
+                raise HTTPException(403, "Live runs here need your own OpenAI key.")
+            code_ok = bool(ACCESS_CODE) and hmac.compare_digest((body.access_code or "").encode(),
+                                                                ACCESS_CODE.encode())
+            if not code_ok and not (not ACCESS_CODE and is_local(request)):
+                raise HTTPException(403, "Live runs need your own OpenAI key, or an access code from the owner.")
+            if runner.spent_today_real() >= DAILY_BUDGET:
+                raise HTTPException(429, f"The shared daily budget (${DAILY_BUDGET:.2f}) is used up. "
+                                         "You can still run with your own key.")
         if runner.active_real_jobs() >= MAX_CONCURRENT_REAL:
-            raise HTTPException(429, "Other real runs are in progress. Try again in a minute.")
-        if runner.spent_today_real() >= DAILY_BUDGET:
-            raise HTTPException(429, f"The server's daily model budget (${DAILY_BUDGET:.2f}) is used up.")
+            raise HTTPException(429, "Other live runs are in progress. Try again in a minute.")
         if rate_limited("real:" + ip, REAL_PER_HOUR):
-            raise HTTPException(429, f"Limit is {REAL_PER_HOUR} real runs per hour per address.")
+            raise HTTPException(429, f"Limit is {REAL_PER_HOUR} live runs per hour per address.")
+        if key:
+            check_openai_key(key)
     # Mock costs are simulated (nothing is spent), so the demo gets room to show the whole mechanism.
     budget = MOCK_BUDGET if body.mode == "mock" else round(min(body.budget_usd, MAX_RUN_BUDGET), 4)
     job_id = runner.start_job(ip=ip, task_id=body.task_id, custom_text=(body.prompt or "").strip() or None,
-                              mode=body.mode, compare=body.compare, budget=budget)
+                              mode=body.mode, compare=body.compare, budget=budget,
+                              api_key=key if body.mode == "real" else None)
     return {"run_id": job_id, "budget_usd": budget, "status_url": f"/api/runs/{job_id}",
             "events_url": f"/api/runs/{job_id}/events"}
 

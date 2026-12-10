@@ -42,10 +42,12 @@ def secret_values():
 _KEY_SHAPES = re.compile(r"sk-[A-Za-z0-9_\-]{16,}|AIza[0-9A-Za-z_\-]{20,}")
 
 
-def redact(text):
+def redact(text, *extra):
     if not isinstance(text, str):
         return text
-    for v in secret_values():
+    for v in [*extra, *secret_values()]:
+        if not v:
+            continue
         text = text.replace(v, "[redacted]")
     return _KEY_SHAPES.sub("[redacted]", text)
 
@@ -79,10 +81,11 @@ _ctx = threading.local()
 
 
 class Ctx:
-    def __init__(self, cap, mock):
+    def __init__(self, cap, mock, api_key=None):
         self.cap, self.mock = cap, mock
         self.spent = 0.0
         self.cancelled = False
+        self.api_key = api_key  # a visitor's own key: memory only, dropped when the run ends
 
 
 class Guarded:
@@ -104,10 +107,44 @@ class Guarded:
                 raise BudgetCapReached(f"hard budget cap of ${self.ctx.cap:.2f} reached")
         if self.ctx.mock and MOCK_DELAY:
             time.sleep(MOCK_DELAY)  # the mock is instant; slow it so people can watch it
-        r = self.inner.complete(messages, metadata)
+        _key.v = self.ctx.api_key
+        try:
+            r = self.inner.complete(messages, metadata)
+        except Exception as e:
+            if self.ctx.api_key:  # provider errors can quote the key; never let it travel further
+                raise RuntimeError(redact(str(e), self.ctx.api_key)) from None
+            raise
+        finally:
+            _key.v = None
         self.ctx.spent += r.cost_usd
         return r
 
+
+# Bring your own key: litellm.completion gets the visitor's key for the calls of their run only.
+# The key never goes into os.environ, the database, a log line or the agent's shell.
+_key = threading.local()
+
+
+def _patch_litellm():
+    try:
+        import litellm
+    except ImportError:
+        return
+    if getattr(litellm.completion, "_am_byok", False):
+        return
+    orig = litellm.completion
+
+    def completion(*a, **kw):
+        k = getattr(_key, "v", None)
+        if k:
+            kw["api_key"] = k
+        return orig(*a, **kw)
+
+    completion._am_byok = True
+    litellm.completion = completion
+
+
+_patch_litellm()
 
 _orig_make_models = orchestrator.make_models
 
@@ -187,6 +224,7 @@ def init_db():
     CREATE TABLE IF NOT EXISTS web_job (
       id TEXT PRIMARY KEY, created_at REAL, ip TEXT, task TEXT, custom INTEGER,
       mode TEXT, compare INTEGER, budget REAL, status TEXT, error TEXT);
+    CREATE TABLE IF NOT EXISTS web_byok_job (id TEXT PRIMARY KEY);
     """)
     # Seed the forecaster with finished benchmark runs, so forecasts have history.
     seed = DATA / "forecast_seed.json"
@@ -206,7 +244,8 @@ def spent_today_real():
     conn = db()
     since = time.strftime("%Y-%m-%d", time.gmtime())
     v = conn.execute("SELECT COALESCE(SUM(c.cost_usd),0) FROM llm_call c JOIN run r ON r.id=c.run_id "
-                     "WHERE r.batch_id!='seed' AND r.model NOT LIKE 'mock%' AND c.created_at >= ?",
+                     "WHERE r.batch_id!='seed' AND r.model NOT LIKE 'mock%' AND c.created_at >= ? "
+                     "AND r.batch_id NOT IN (SELECT id FROM web_byok_job)",
                      (since,)).fetchone()[0]
     conn.close()
     return float(v)
@@ -223,7 +262,7 @@ def active_real_jobs():
         return sum(1 for j in JOBS.values() if j["mode"] == "real" and any(t.is_alive() for t in j["threads"]))
 
 
-def start_job(*, ip, task_id=None, custom_text=None, mode="mock", compare=True, budget=0.05):
+def start_job(*, ip, task_id=None, custom_text=None, mode="mock", compare=True, budget=0.05, api_key=None):
     job_id = uuid.uuid4().hex[:12]
     if custom_text:
         task_ref = str(make_custom_task(custom_text))  # absolute path; TASKS_DIR / abs path == abs path
@@ -235,11 +274,13 @@ def start_job(*, ip, task_id=None, custom_text=None, mode="mock", compare=True, 
     conn.execute("INSERT INTO web_job VALUES (?,?,?,?,?,?,?,?,?,?)",
                  (job_id, time.time(), ip, custom_text or task_id, int(bool(custom_text)), mode,
                   int(compare), budget, "running", None))
+    if api_key:  # paid by the visitor: not counted against the server's daily budget
+        conn.execute("INSERT INTO web_byok_job VALUES (?)", (job_id,))
     conn.commit()
     conn.close()
     job = {"mode": mode, "ctx": {}, "threads": [], "task_ref": task_ref}
     for arm in arms:
-        ctx = Ctx(budget, mode == "mock")
+        ctx = Ctx(budget, mode == "mock", api_key if mode == "real" else None)
         job["ctx"][arm] = ctx
         t = threading.Thread(target=_run_arm, args=(job_id, task_ref, arm, model, ctx), daemon=True)
         job["threads"].append(t)
@@ -258,7 +299,7 @@ def _run_arm(job_id, task_ref, arm, model, ctx):
         orchestrator.run_task(conn, task_ref, arm, model=model, batch_id=job_id)
     except Exception as e:  # never leave a run stuck in 'running'
         conn.execute("UPDATE run SET status='error', stop_reason=? WHERE batch_id=? AND arm=? AND status='running'",
-                     (redact(f"{type(e).__name__}: {e}")[:300], job_id, arm))
+                     (redact(f"{type(e).__name__}: {e}", ctx.api_key)[:300], job_id, arm))
         conn.commit()
     finally:
         conn.close()
@@ -268,6 +309,8 @@ def _watch_job(job_id):
     job = JOBS[job_id]
     for t in job["threads"]:
         t.join()
+    for ctx in job["ctx"].values():
+        ctx.api_key = None  # forget the visitor's key as soon as the run ends
     conn = db()
     conn.execute("UPDATE web_job SET status='done' WHERE id=?", (job_id,))
     conn.commit()

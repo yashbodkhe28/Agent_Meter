@@ -431,3 +431,28 @@ pre.code .s { color: var(--mint); } pre.code .k { color: var(--peri); } pre.code
 @keyframes freshin { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
 #wmain h1:focus { outline: none; }
 @media (prefers-reduced-motion: reduce) { #wmain.fresh > * { animation: none !important; } }
+
+/* Who pays for a live run */
+.paybox { padding: 26px 28px; }
+.paybox .th { display: flex; justify-content: space-between; align-items: center; margin-bottom: 18px; }
+.paybox h2 { font-size: 18px; margin: 0; }
+.paytabs { display: flex; gap: 6px; padding: 5px; border: 1px solid var(--border); border-radius: 9px; background: var(--inset); margin-bottom: 18px; }
+.paytabs button { flex: 1; height: 38px; border: 0; border-radius: 6px; background: none; color: var(--sub); font: inherit; font-size: 13.5px; cursor: pointer; transition: background var(--t), color var(--t); }
+.paytabs button:hover { color: var(--text); background: #ffffff06; }
+.paytabs button.on { background: rgba(101, 245, 191, .12); color: var(--mint); }
+.keyrow { display: flex; gap: 10px; align-items: center; }
+.keyrow input { flex: 1; min-width: 0; height: 44px; padding: 0 14px; border-radius: 8px; border: 1px solid var(--border); background: var(--inset); color: var(--text); font-family: "JetBrains Mono", monospace; font-size: 13.5px; transition: border-color var(--t), box-shadow var(--t); }
+.keyrow input:focus { outline: none; border-color: var(--mint); box-shadow: 0 0 0 3px rgba(101, 245, 191, .15); }
+.keyrow .btn { height: 44px; }
+.keystate { margin: 10px 0 0; font-size: 13px; color: var(--sub); transition: color var(--t); }
+.keystate.ok { color: var(--mint); }
+.keystate.ok::before { content: "✓ "; }
+.why { margin-top: 20px; padding: 18px 20px; border: 1px solid var(--border); border-radius: 10px; background: var(--inset); font-size: 13.5px; line-height: 1.6; color: var(--sub); }
+.why b { color: var(--text); font-size: 14px; }
+.why p { margin: 8px 0 0; }
+.why ul { margin: 10px 0 0; padding-left: 18px; }
+.why li { margin: 3px 0; }
+.why li::marker { color: var(--mint); }
+.why a { color: var(--mint); }
+.why-s { margin: 12px 0 0; font-size: 13.5px; line-height: 1.6; color: var(--sub); }
+@media (max-width: 900px) { .paybox { padding: 20px; } .keyrow { flex-wrap: wrap; } .keyrow input { flex-basis: 100%; } }

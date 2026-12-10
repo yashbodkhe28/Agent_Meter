@@ -47,7 +47,7 @@ const tagOf = (id) => TAG[(id || "").split("-")[0]] || ["Custom Python task", "p
 const S = {
   config: {}, tasks: [], replays: {}, results: null,
   mode: "replay", sel: { replay: "bug-discount", mock: "bug-discount" }, seed: 0, speed: 1, compare: true,
-  limit: 0.05, liveText: "", liveTask: null, access: "", fc: null,
+  limit: 0.05, liveText: "", liveTask: null, access: "", apiKey: "", pay: null, showKey: false, fc: null,
   runs: {}, order: [], newest: true, view: null, curId: null,
 };
 
@@ -283,7 +283,8 @@ es.addEventListener(<span class="s">"done"</span>, () => {
           ${field("mode", "string", "mock simulates spend. real calls a paid model.")}
           ${field("compare", "boolean", "Run the plain agent on the same task too.")}
           ${field("budget_usd", "number", `Spend limit for each agent, in USD. This server caps it at ${usd(C.max_run_budget_usd)}.`)}
-          ${field("access_code", "string", "Only when required by the server.")}
+          ${field("api_key", "string", "Your own OpenAI key for mode real. Checked with OpenAI for free, used for this run only, kept in memory, never stored, logged or returned. You pay for the calls.")}
+          ${field("access_code", "string", "Instead of api_key: use the owner’s key, if they gave you a code. Shares the daily budget.")}
         </div></section>
       <section id="d-stream"><h2>Stream events</h2><div class="ep"><b>GET</b><span>/api/runs/{id}/events</span></div>
         <p>Listen for step, intervention, arm_done and done. Close the stream after the final event.</p>
@@ -295,12 +296,13 @@ es.addEventListener(<span class="s">"done"</span>, () => {
         <p>Check the deployment’s per-agent cap, live concurrency, hourly allowance and daily budget before starting a paid run. These are this server’s current values from GET /api/config.</p>
         <div class="rows">
           <div class="row"><span>Per-agent cap, live runs</span><b class="num">${usd(C.max_run_budget_usd)}</b></div>
-          <div class="row"><span>Daily model budget</span><b class="num">${usd(C.daily_budget_usd, 2)}</b></div>
+          <div class="row"><span>Daily budget on the owner’s key</span><b class="num">${usd(C.daily_budget_usd, 2)}</b></div>
           <div class="row"><span>Live runs per hour per address</span><b class="num">${C.real_runs_per_hour ?? "–"}</b></div>
           <div class="row"><span>Live runs at the same time</span><b class="num">${C.max_concurrent_real ?? "–"}</b></div>
-          <div class="row"><span>Access code for live runs</span><b>${C.access_code_required ? "Required" : "Not required"}</b></div>
+          <div class="row"><span>Live runs with your own key</span><b>Yes</b></div>
+          <div class="row"><span>Live runs with an access code</span><b>${C.access_code_enabled ? "Yes" : "Not offered"}</b></div>
         </div>
-        <h3>Errors</h3><div class="errlist"><code>400</code><span>Bad body, for example both task_id and prompt.</span><code>403</code><span>Live run without the right access code.</span><code>429</code><span>A rate limit or the daily budget was reached.</span><code>503</code><span>The server has no model key, so only mock runs work.</span></div></section>
+        <h3>Errors</h3><div class="errlist"><code>400</code><span>Bad body, for example both task_id and prompt.</span><code>401</code><span>OpenAI did not accept the api_key.</span><code>403</code><span>Live run with no api_key and no valid access code.</span><code>429</code><span>A rate limit or the daily budget was reached.</span><code>502</code><span>OpenAI could not be reached to check the key.</span></div></section>
     </div>
     <div class="codecol">
       <div class="panel"><div class="codehead"><span>Request<span class="lang">cURL</span></span><button class="copy" id="copy-curl">Copy ${ic("copy", "width:16px;height:16px")}</button></div>
@@ -375,6 +377,8 @@ function renderSetup() {
 
 function liveSetupHTML() {
   const C = S.config, combined = S.limit * (S.compare ? 2 : 1), off = !C.real_available;
+  const pays = payOptions();
+  if (!pays.some((p) => p.id === S.pay)) S.pay = pays[0].id;
   return `<div class="vgrid wide"><div class="col" style="gap:0">${segHTML()}
     ${off ? `<div class="callout coral" style="margin:0 0 22px"><b>Live runs are off on this server.</b>It has no model API key. Replay and Demo still work.</div>` : ""}
     <div class="panel taskbox"><div class="th"><h2>Task description</h2>${chip(S.liveTask ? tagOf(S.liveTask)[0] + " preset" : "Custom Python task", "peri")}</div>
@@ -385,13 +389,45 @@ function liveSetupHTML() {
         <div class="row"><span>Model</span><b>${esc(C.real_model || "gpt-5-mini")}</b></div>
         <div class="row"><span>Compare with plain agent</span><button class="toggle ${S.compare ? "on" : ""}" id="cmp-toggle" aria-pressed="${S.compare}">${S.compare ? "On" : "Off"}<span class="rd"></span></button></div>
         <div class="row"><span>Limit per agent</span><span style="display:flex;gap:14px;align-items:center"><span style="color:var(--text)">USD</span><input type="number" id="limit" min="0.005" max="${C.max_run_budget_usd || 0.1}" step="0.005" value="${S.limit.toFixed(3)}" aria-label="Limit per agent in US dollars" style="width:80px"></span></div>
-        ${C.access_code_required ? `<div class="row"><span>Access code if required</span><input type="password" id="access" value="${esc(S.access)}" placeholder="••••••••" aria-label="Access code" autocomplete="off" style="width:180px"></div>` : `<div class="row"><span>Access code</span><b>Not required here</b></div>`}
       </div></div>
+    ${payHTML(pays)}
     <div class="panel budgetbar" style="margin-top:24px"><div><div><b>Combined budget</b><b class="num">${usd(combined)}</b></div>
       <p>${S.compare ? `Two agents × ${usd(S.limit)} each.` : `One agent × ${usd(S.limit)}.`} Each agent stops before the next call once its limit is hit. <a href="#/developers">How the server enforces limits</a></p></div>
       <button class="btn primary" id="review" ${off ? "disabled" : ""}>Review paid run ${ic("arrow")}</button></div>
   </div>
   <div class="col setup-side"><div class="panel fc" id="fc-card">${fcHTML()}</div><div class="panel" id="similar">${similarHTML()}</div></div></div>`;
+}
+// Who pays for a live run. Your own key is the default: the page never stores it (memory only, this tab).
+function payOptions() {
+  const C = S.config, o = [{ id: "own", label: "My OpenAI key", icon: "key" }];
+  if (C.access_code_enabled) o.push({ id: "code", label: "Access code", icon: "lock" });
+  if (C.server_key_open) o.push({ id: "server", label: "This computer’s key", icon: "chip" });
+  return o;
+}
+function payHTML(pays) {
+  const tabs = pays.length > 1 ? `<div class="paytabs" role="radiogroup" aria-label="Who pays">${pays.map((p) =>
+    `<button role="radio" aria-checked="${S.pay === p.id}" class="${S.pay === p.id ? "on" : ""}" data-pay="${p.id}">${esc(p.label)}</button>`).join("")}</div>` : "";
+  let body;
+  if (S.pay === "own") body = `
+      <div class="keyrow"><label for="api-key" class="sr">Your OpenAI API key</label>
+        <input id="api-key" type="${S.showKey ? "text" : "password"}" value="${esc(S.apiKey)}" placeholder="sk-…" autocomplete="off" spellcheck="false" autocapitalize="off" data-lpignore="true">
+        <button class="btn sm" id="key-show" type="button" aria-pressed="${S.showKey}">${S.showKey ? "Hide" : "Show"}</button>
+        ${S.apiKey ? `<button class="btn sm" id="key-forget" type="button">Forget</button>` : ""}</div>
+      <p class="keystate ${keyLooksOk() ? "ok" : ""}" id="key-state">${keyStateText()}</p>
+      <div class="why"><b>Why does a live run need a key?</b>
+        <p>A live run calls OpenAI’s real model, and every call costs a little money. Replay and Demo are free and need no key. To keep live runs open to everyone without running up one person’s bill, you pay for your own calls with your own key. A typical run costs under one cent, and the limit above is the most it can ever cost.</p>
+        <ul><li>Used for this run only, then forgotten when it ends.</li><li>Kept in memory on the server. Never saved, logged or shown back.</li><li>Not saved in this browser either. Closing the tab clears it.</li></ul>
+        <p>Tip: <a href="https://platform.openai.com/api-keys" target="_blank" rel="noopener noreferrer">make a key</a> just for this and delete it afterwards.</p></div>`;
+  else if (S.pay === "code") body = `
+      <div class="keyrow"><label for="access" class="sr">Access code</label><input type="password" id="access" value="${esc(S.access)}" placeholder="Access code" autocomplete="off" spellcheck="false"></div>
+      <p class="why-s">The owner gives this code to people they invite. Runs then use the owner’s key, with a shared daily limit of ${usd(S.config.daily_budget_usd || 0.5, 2)} for everyone together.</p>`;
+  else body = `<p class="why-s">You are on the machine that runs AgentMeter, so it can use the key in its own settings. A deployed copy never offers this option.</p>`;
+  return `<div class="panel paybox" style="margin-top:24px"><div class="th"><h2>Who pays for this run</h2>${chip(S.pay === "own" ? "Your key" : S.pay === "code" ? "Owner’s key" : "Local key", S.pay === "own" ? "mint" : "amber")}</div>${tabs}${body}</div>`;
+}
+function keyLooksOk() { return /^sk-[A-Za-z0-9_\-]{20,250}$/.test(S.apiKey.trim()); }
+function keyStateText() {
+  if (!S.apiKey) return "Paste a key that starts with sk-. It is checked with OpenAI for free before anything runs.";
+  return keyLooksOk() ? "Looks like an OpenAI key. It will be checked with OpenAI for free when you start." : "That does not look like an OpenAI key yet. It starts with sk-.";
 }
 function fcHTML() {
   const f = S.fc;
@@ -439,6 +475,13 @@ function wireLive() {
     renderSetup();
   });
   $("#access")?.addEventListener("input", (e) => (S.access = e.target.value));
+  $$("[data-pay]").forEach((b) => b.addEventListener("click", () => { S.pay = b.dataset.pay; renderSetup(); }));
+  $("#api-key")?.addEventListener("input", (e) => {
+    S.apiKey = e.target.value.trim();
+    const st = $("#key-state"); st.textContent = keyStateText(); st.classList.toggle("ok", keyLooksOk());
+  });
+  $("#key-show")?.addEventListener("click", () => { S.showKey = !S.showKey; renderSetup(); $("#api-key")?.focus(); });
+  $("#key-forget")?.addEventListener("click", () => { S.apiKey = ""; S.showKey = false; renderSetup(); toast("Key forgotten."); });
   $("#browse").addEventListener("click", (e) => { e.preventDefault(); presetPicker(); });
   $("#review").addEventListener("click", reviewPaidRun);
   $$("#fc-card [data-count]").forEach(countUp);
@@ -466,18 +509,22 @@ function presetPicker() {
 function reviewPaidRun() {
   const text = S.liveText.trim();
   if (!text) { toast("Describe a task first, or browse the presets.", true); $("#live-text").focus(); return; }
-  if (S.config.access_code_required && !S.access) { toast("This server needs an access code for live runs.", true); $("#access").focus(); return; }
+  if (S.pay === "own" && !keyLooksOk()) { toast("Paste your OpenAI key first. It starts with sk-.", true); $("#api-key")?.focus(); return; }
+  if (S.pay === "code" && !S.access.trim()) { toast("Type the access code first.", true); $("#access")?.focus(); return; }
   const combined = S.limit * (S.compare ? 2 : 1);
   modal(`<div class="label">Review paid run</div><h2>Start a live run?</h2>
-    <p>This calls ${esc(S.config.real_model || "gpt-5-mini")} and spends real money from the server’s API key.</p>
+    <p>This calls ${esc(S.config.real_model || "gpt-5-mini")} and spends real money ${S.pay === "own" ? "from <b>your</b> OpenAI key" : "from the owner’s OpenAI key"}.${S.pay === "own" ? " The key is checked with OpenAI for free first, used for this run only, and then forgotten." : ""}</p>
     <div class="rows"><div class="row"><span>Task</span><b>${esc(S.liveTask ? title(S.liveTask) : text.slice(0, 48) + (text.length > 48 ? "…" : ""))}</b></div>
     <div class="row"><span>Agents</span><b>${S.compare ? "AgentMeter and plain agent" : "AgentMeter only"}</b></div>
     <div class="row"><span>Limit per agent</span><b class="num">${usd(S.limit)}</b></div>
+    <div class="row"><span>Paid by</span><b>${S.pay === "own" ? "Your key" : S.pay === "code" ? "Owner’s key (access code)" : "This computer’s key"}</b></div>
     <div class="row"><span>Most this can cost</span><b class="num" style="color:var(--amber)">${usd(combined)}</b></div></div>
     <div class="acts"><button class="btn" data-close>Cancel</button><button class="btn primary" id="go-paid">Start paid run ${ic("arrow")}</button></div>`);
   $("#go-paid").addEventListener("click", () => {
     closeModal();
-    const body = { mode: "real", compare: S.compare, budget_usd: S.limit, access_code: S.access || null };
+    const body = { mode: "real", compare: S.compare, budget_usd: S.limit };
+    if (S.pay === "own") body.api_key = S.apiKey.trim();
+    if (S.pay === "code") body.access_code = S.access.trim();
     if (S.liveTask) body.task_id = S.liveTask; else body.prompt = text;
     startServerRun(body);
   });
@@ -553,6 +600,7 @@ function tickReplay(run) {
 // --- demo and live runs on the server, streamed as server-sent events
 async function startServerRun(body) {
   let r;
+  if (body.api_key) toast("Checking your key with OpenAI…");
   try { r = await fetch("/api/runs", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }); }
   catch (e) { return toast("Could not reach the server.", true); }
   const data = await r.json().catch(() => ({}));
