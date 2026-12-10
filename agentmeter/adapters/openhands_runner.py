@@ -97,6 +97,8 @@ def main():
     p.add_argument("--out", required=True)
     p.add_argument("--model", default="gpt-5-mini")
     p.add_argument("--judge-model", default="gpt-5-nano")
+    p.add_argument("--escalate-model", default="",
+                   help="weak-model mode: switch the agent to this model when the judge says stalled")
     p.add_argument("--arm", default="baseline")
     p.add_argument("--max-steps", type=int, default=30)
     p.add_argument("--run-budget", type=float, default=0.10)
@@ -115,7 +117,7 @@ def main():
     judge_llm = LiteLLMClient(a.judge_model)
     emb = get_embedder()
 
-    st = {"conv": None, "pending": {}, "step": 0, "cost": 0.0, "pt": 0, "ct": 0, "history": [],
+    st = {"model": a.model, "escalated": False, "conv": None, "pending": {}, "step": 0, "cost": 0.0, "pt": 0, "ct": 0, "history": [],
           "rows": [], "pairs": [], "last_judge": -99, "stalls": 0, "hint": None, "stop": None,
           "spent_judge": 0.0}
 
@@ -166,9 +168,10 @@ def main():
                    thought=" ".join(getattr(t, "text", "") for t in (getattr(act, "thought", None) or []))[:500],
                    observation=observation, error_sig=err, error_vec=evec, diff=diff, diff_vec=dvec,
                    tree_hash=tree, tests_passed=passed, tests_total=total, cost_usd=d_cost,
-                   prompt_tokens=d_pt, completion_tokens=d_ct, loop_score=score, signals=sig, exact_flag=exact)
+                   prompt_tokens=d_pt, completion_tokens=d_ct, loop_score=score, signals=sig, exact_flag=exact,
+                   model=st["model"])
 
-        if a.arm == "agentmeter" and kind != "finish" and score >= JUDGE_THRESHOLD \
+        if a.arm == "agentmeter" and kind != "finish" and (score >= JUDGE_THRESHOLD or exact) \
                 and n - st["last_judge"] >= 2 and not st["stop"]:
             st["last_judge"] = n
             verdict, jres = judge(judge_llm, prompt, st["rows"][-6:], sig)
@@ -178,6 +181,8 @@ def main():
                                          completion_tokens=jres.completion_tokens, cost_usd=jres.cost_usd,
                                          latency_ms=jres.latency_ms)
             v = verdict["verdict"]
+            if exact and v == "progress":  # the same failing action 3+ times is never progress
+                v = verdict["verdict"] = "stalled"
             rec["signals"] = {**sig, "judge": v}
             if v == "stalled":
                 st["stalls"] += 1
@@ -186,6 +191,11 @@ def main():
                 rec["intervention"] = dict(kind="loop_stop", reason=st["stop"], detail=json.dumps(verdict))
                 st["conv"].pause()
             elif v == "stalled":
+                if a.escalate_model and not st["escalated"]:
+                    # model routing: the weak model is stuck, hand the rest of the run to the stronger one
+                    st["conv"].switch_llm(LLM(model=a.escalate_model, api_key=os.environ.get("OPENAI_API_KEY"),
+                                              usage_id="escalate", drop_params=True, num_retries=4))
+                    st["escalated"], st["model"] = True, a.escalate_model
                 hint = verdict.get("suggested_change") or "Try a different approach."
                 st["hint"] = (f"[Harness note] You appear stuck: {verdict.get('evidence', '')} "
                               f"Suggested change: {hint} If the requirements or tests contradict each other, "

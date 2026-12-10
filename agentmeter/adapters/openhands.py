@@ -51,8 +51,9 @@ def run_task_openhands(conn, task_id, arm, model="gpt-5-mini", batch_id=None, se
            "-e", "OPENAI_API_KEY", "-e", "PYTHONPATH=/am", "-e", "OPENHANDS_SUPPRESS_BANNER=1",
            IMAGE, "python", "-m", "agentmeter.adapters.openhands_runner",
            "--prompt-file", "/out/prompt.md", "--out", "/out/steps.jsonl", "--workspace", "/workspace",
-           "--model", model, "--judge-model", CHEAP_FOR.get(model, model), "--arm", arm,
-           "--max-steps", str(max_steps), "--run-budget", budget]
+           "--model", model, "--judge-model", "gpt-5-nano" if model.startswith("gpt") else model, "--arm", arm,
+           "--max-steps", str(max_steps), "--run-budget", budget,
+           "--escalate-model", os.environ.get("AGENTMETER_ESCALATE_MODEL", "") if arm == "agentmeter" else ""]
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
                               timeout=60 * 30)
@@ -70,7 +71,8 @@ def run_task_openhands(conn, task_id, arm, model="gpt-5-mini", batch_id=None, se
                 status, reason = rec["status"], rec["stop_reason"]
                 continue
             n = rec["step_no"]
-            meter.log_llm_call(run_id, n, LLMResult("", label, rec["prompt_tokens"], rec["completion_tokens"],
+            step_label = f"openhands/{rec.get('model', model)}"
+            meter.log_llm_call(run_id, n, LLMResult("", step_label, rec["prompt_tokens"], rec["completion_tokens"],
                                                      rec["cost_usd"], 0))
             if rec.get("judge_call"):
                 j = rec["judge_call"]
@@ -83,7 +85,7 @@ def run_task_openhands(conn, task_id, arm, model="gpt-5-mini", batch_id=None, se
             meter.log_step(run_id, n, kind=rec["kind"], action=rec["action"], observation=obs,
                            error_sig=rec["error_sig"], error_vec=rec["error_vec"], diff=rec["diff"],
                            diff_vec=rec["diff_vec"], tree_hash=rec["tree_hash"],
-                           tests_passed=rec["tests_passed"], tests_total=rec["tests_total"], model=label,
+                           tests_passed=rec["tests_passed"], tests_total=rec["tests_total"], model=step_label,
                            cost_usd=rec["cost_usd"], loop_score=rec["loop_score"], signals=rec["signals"],
                            exact_flag=rec["exact_flag"])
             if rec.get("intervention"):

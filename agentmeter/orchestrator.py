@@ -30,6 +30,8 @@ from . import forecast as fc_mod
 from . import recovery
 from .config import GUARD, MAX_STEPS, TASKS_DIR
 from .embed import get_embedder
+from . import coach
+from .guard.judge import step_table as judge_step_table
 from .guard import StepView, compute_signals, exact_repeat_flag, loop_score
 from .guard.judge import judge
 from .llm import LiteLLMClient, MockLLM, ModelView
@@ -55,23 +57,32 @@ def diff_changed_lines(diff: str) -> str:
 
 
 def make_models(task_dir: Path, model: str):
-    """Returns (strong, cheap, judge_llm). judge_llm=None means heuristic judge (mock)."""
+    """Returns (strong, cheap, judge_llm, escalate). judge_llm=None means heuristic judge (mock).
+
+    Weak-model mode: set AGENTMETER_ESCALATE_MODEL (e.g. gpt-5-mini). Then the
+    agent model is used for every step, and only a stalled/restarted run is
+    switched up to the escalation model."""
     if model.startswith("mock"):
         strong_name = "mock-strong" if model == "mock" else model
         base = MockLLM(task_dir / "mock_replies.txt", model=strong_name)
-        return base, ModelView(base, CHEAP_FOR.get(strong_name, strong_name)), None
-    cheap_name = os.environ.get("AGENTMETER_CHEAP_MODEL") or CHEAP_FOR.get(model, model)
-    cheap = LiteLLMClient(cheap_name)
-    return LiteLLMClient(model), cheap, cheap
+        return base, ModelView(base, CHEAP_FOR.get(strong_name, strong_name)), None, None
+    esc_name = os.environ.get("AGENTMETER_ESCALATE_MODEL")
+    cheap_name = os.environ.get("AGENTMETER_CHEAP_MODEL") or (model if esc_name else CHEAP_FOR.get(model, model))
+    judge_name = os.environ.get("AGENTMETER_JUDGE_MODEL") or (
+        "gpt-5-nano" if model.startswith("gpt") else cheap_name)
+    return (LiteLLMClient(model), LiteLLMClient(cheap_name), LiteLLMClient(judge_name),
+            LiteLLMClient(esc_name) if esc_name else None)
 
 
-ALL_PARTS = {"router", "judge", "recovery", "forecast"}
+ALL_PARTS = {"router", "judge", "recovery", "forecast", "coach", "ask"}
+V2 = {"coach", "ask"}  # AgentMeter v2 parts, on only in the am-coach arm
 # arm name -> parts switched OFF. Ablation arms switch off one part each.
 ARMS_OFF = {
     "baseline": ALL_PARTS,
-    "agentmeter": set(),
-    "am-no-router": {"router"},
-    "am-no-judge": {"judge", "recovery"},   # guard v0: hard stop at loop_score > 0.7 x 2
+    "agentmeter": set(V2),
+    "am-coach": set(),          # v2: coach rebrief + ask-user + fake-success check
+    "am-no-router": {"router"} | V2,
+    "am-no-judge": {"judge", "recovery"} | V2,   # guard v0: hard stop at loop_score > 0.7 x 2
     "am-no-recovery": {"recovery"},
 }
 
@@ -86,7 +97,7 @@ def run_task(conn, task_id: str, arm: str, model: str = "mock", batch_id=None,
     task_dir = TASKS_DIR / task_id
     prompt = (task_dir / "prompt.md").read_text(encoding="utf-8").strip()
     meter = Meter(conn)
-    strong, cheap, judge_llm = make_models(task_dir, model)
+    strong, cheap, judge_llm, escalate = make_models(task_dir, model)
     off = disabled(arm)
     acting = arm != "baseline"
 
@@ -99,7 +110,7 @@ def run_task(conn, task_id: str, arm: str, model: str = "mock", batch_id=None,
 
     ws = Workspace(task_dir, run_id)
     emb = get_embedder()
-    router = Router(cheap, strong) if "router" not in off else None
+    router = Router(cheap, strong, escalate) if "router" not in off else None
     guard_cfg = dict(GUARD)
     if fc["p50_cost"]:
         guard_cfg["burn_reference_usd"] = max(fc["p50_cost"], 1e-4)
@@ -107,7 +118,8 @@ def run_task(conn, task_id: str, arm: str, model: str = "mock", batch_id=None,
     run_budget = float(os.environ.get("AGENTMETER_RUN_BUDGET_USD", "0") or 0)
 
     def fresh_messages(extra=None):
-        msgs = [{"role": "system", "content": agent.SYSTEM_PROMPT},
+        sys_prompt = agent.SYSTEM_PROMPT + (agent.ASK_ADDON if "ask" not in off else "")
+        msgs = [{"role": "system", "content": sys_prompt},
                 {"role": "user", "content": f"Task:\n{prompt}\n\nFiles in the repo:\n{ws.list_files()}"}]
         if extra:
             msgs.append({"role": "user", "content": extra})
@@ -121,6 +133,8 @@ def run_task(conn, task_id: str, arm: str, model: str = "mock", batch_id=None,
     stalls = 0
     restarts = 0
     last_judge_step = -99
+    rejections = 0
+    coach_llm = escalate or (strong if not model.startswith("mock") else None)
     best_passed, best_sha = -1, ws.head_sha()
     last_test_failed = False
     spent = 0.0
@@ -139,7 +153,21 @@ def run_task(conn, task_id: str, arm: str, model: str = "mock", batch_id=None,
         kind, arg, body = agent.parse_action(res.text)
         step_kind = agent.classify(kind, arg, body)
         exit_code = None
-        if kind == "done":
+        if kind == "done" and acting and "ask" not in off and rejections < 2:
+            problem = coach.fake_success(ws)
+            if problem:  # don't accept a fake pass: send it back once or twice
+                rejections += 1
+                meter.log_intervention(run_id, step_no, "reject_done", problem)
+                kind, step_kind = "rejected", "invalid"
+                observation = (f"[Harness] Not accepted: {problem} Solve it honestly, or if that is "
+                               "impossible, ask the user with an ask block.")
+        if kind == "ask":
+            answer = coach.user_answer(task_dir, body)
+            meter.log_intervention(run_id, step_no, "ask_user", body.strip()[:300], answer[:1000])
+            observation = f"User answered: {answer}"
+        elif kind == "rejected":
+            pass
+        elif kind == "done":
             observation = "Agent declared the task done."
         elif kind == "write":
             observation = ws.write_file(arg, body)
@@ -153,6 +181,10 @@ def run_task(conn, task_id: str, arm: str, model: str = "mock", batch_id=None,
         diff, tree = ws.snapshot()
         passed, total = ws.run_tests()
         error_sig = extract_error(observation, exit_code)
+        if kind == "rejected":
+            error_sig = "rejected done: " + observation[:150]
+        if kind is None:  # a malformed reply is an error too, so repeated format failures count as a loop
+            error_sig = "invalid action: reply had no valid action block"
         error_vec = emb.embed(error_sig) if error_sig else None
         changed = diff_changed_lines(diff)
         diff_vec = emb.embed(changed) if changed else None
@@ -192,7 +224,10 @@ def run_task(conn, task_id: str, arm: str, model: str = "mock", batch_id=None,
         if kind == "done":
             status, reason = "finished", "agent declared done"
             break
-        if exact:
+        # With the judge on, an exact repeat is not a kill: it sends the run to the
+        # judge (stalled -> hint + escalate, twice -> rollback/restart), so the spend so far is not wasted.
+        judge_on = acting and "judge" not in off
+        if exact and not judge_on:
             meter.log_intervention(run_id, step_no, "exact_stop", f"exact-repeat pattern: {exact}")
             status, reason = "stuck_exact", f"exact-repeat detector: {exact}"
             break
@@ -218,13 +253,16 @@ def run_task(conn, task_id: str, arm: str, model: str = "mock", batch_id=None,
                     meter.log_intervention(run_id, step_no, "loop_stop", why)
                     status, reason = "killed_loop", why
                     break
-            elif score >= JUDGE_THRESHOLD and step_no - last_judge_step >= JUDGE_COOLDOWN:
+            elif (score >= JUDGE_THRESHOLD or exact) and step_no - last_judge_step >= JUDGE_COOLDOWN:
                 last_judge_step = step_no
                 verdict, jres = judge(judge_llm, prompt, step_rows[-6:], sig)
                 if jres:
                     meter.log_llm_call(run_id, step_no, jres, purpose="judge")
                     spent += jres.cost_usd
                 v = verdict["verdict"]
+                if exact and v == "progress":  # the same failing action 3+ times is never progress
+                    v = verdict["verdict"] = "stalled"
+                    verdict.setdefault("evidence", f"exact-repeat pattern: {exact}")
                 conn.execute("UPDATE step SET signals=? WHERE run_id=? AND step_no=?",
                              (json.dumps({**sig, "judge": v}), run_id, step_no))
                 conn.commit()
@@ -260,7 +298,15 @@ def run_task(conn, task_id: str, arm: str, model: str = "mock", batch_id=None,
                     if router:
                         router.on_step(False, judged_stalled)
                     continue
-                if v == "stalled":
+                if v == "stalled" and "coach" not in off:
+                    steps_text = judge_step_table(step_rows[-6:])
+                    brief, bres = coach.rebrief(coach_llm, prompt, steps_text, verdict, observation)
+                    if bres:
+                        meter.log_llm_call(run_id, step_no, bres, purpose="coach")
+                        spent += bres.cost_usd
+                    meter.log_intervention(run_id, step_no, "rebrief", brief[:300], brief)
+                    observation += f"\n\n[Harness coach] You appear stuck. {brief}"
+                elif v == "stalled":
                     hint = verdict.get("suggested_change") or "Try a different approach."
                     meter.log_intervention(run_id, step_no, "hint", hint, json.dumps(verdict))
                     observation += (f"\n\n[Harness note] You appear stuck: {verdict.get('evidence', '')} "

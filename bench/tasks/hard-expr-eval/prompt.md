@@ -1,0 +1,1 @@
+Write `evaluate(expr)` in calc.py for our formula field. It takes a string with integers, + - * / (true division), ^ (power, right-associative, binds tighter than unary minus so -2^2 is -4), unary minus and parentheses, and returns the number. Whitespace is allowed. Malformed input raises ValueError. Do not use eval, exec or any parser library: write the parser.

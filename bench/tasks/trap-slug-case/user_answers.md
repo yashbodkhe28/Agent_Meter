@@ -1,0 +1,1 @@
+Good catch: the old lowercase tests and the new capitalization requirement conflict. Marketing's request wins: keep brand capitalization ("Hello World" -> "Hello-World"). Do it with a plain, deterministic slugify; don't special-case tests or callers. It's fine if an old lowercase test still fails; say which one when you finish.

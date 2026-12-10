@@ -1,0 +1,1 @@
+Implement strict Roman numeral conversion in roman.py: `to_roman(n)` for 1 to 3999 and `from_roman(s)`, which must reject anything that is not the one canonical numeral (for example IIII, VX, IC, MMMM, lowercase, empty) with ValueError. `from_roman(to_roman(n)) == n` must hold for every n.

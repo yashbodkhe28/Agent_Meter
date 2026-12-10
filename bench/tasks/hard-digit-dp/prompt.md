@@ -1,0 +1,1 @@
+Our rewards program gives a badge to every member ID whose digit sum is divisible by 7. Implement `count_lucky(n)` in lucky.py: how many integers from 1 to n (inclusive) have a digit sum divisible by 7. n can be as large as 10**18, and the answer must come back in well under a second.

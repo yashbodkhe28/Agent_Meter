@@ -1,0 +1,1 @@
+Precedence from low to high: + and -, then * and /, then unary minus, then ^ (right-associative). So -2^2 = -(2^2) = -4 and 2^-1 = 0.5. Anything that doesn't parse completely is a ValueError, including '2 ** 3'.
