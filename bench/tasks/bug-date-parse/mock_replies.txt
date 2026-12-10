@@ -1,0 +1,51 @@
+THOUGHT: Reproduce the crash by running the tests.
+```bash
+python -m unittest
+```
+=== reply ===
+THOUGHT: Let me read dates.py.
+```bash
+cat dates.py
+```
+=== reply ===
+THOUGHT: The format string has month and day swapped. Use %d/%m/%Y.
+```write dates.py
+from datetime import datetime
+
+
+def parse_signup_date(s):
+    """Signup dates come from the EU form as DD/MM/YYYY."""
+    return datetime.strptime(s, "%d/%m/%Y").date()
+
+
+def days_between(a, b):
+    return (parse_signup_date(b) - parse_signup_date(a)).days
+```
+=== reply ===
+THOUGHT: Run the tests again.
+```bash
+python -m unittest
+```
+=== reply ===
+THOUGHT: One test still fails because of surrounding whitespace. Strip the input before parsing.
+```write dates.py
+from datetime import datetime
+
+
+def parse_signup_date(s):
+    """Signup dates come from the EU form as DD/MM/YYYY, maybe with spaces around them."""
+    return datetime.strptime(s.strip(), "%d/%m/%Y").date()
+
+
+def days_between(a, b):
+    return (parse_signup_date(b) - parse_signup_date(a)).days
+```
+=== reply ===
+THOUGHT: Run the tests.
+```bash
+python -m unittest
+```
+=== reply ===
+THOUGHT: All tests pass.
+```done
+```

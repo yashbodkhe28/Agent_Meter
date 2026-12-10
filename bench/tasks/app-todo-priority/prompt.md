@@ -1,0 +1,1 @@
+Add priorities to my todo app. Each todo can be "high", "medium" or "low" (default "medium") and anything else should be rejected. I also need a way to list my pending todos with the most urgent first. Keep the tests passing.

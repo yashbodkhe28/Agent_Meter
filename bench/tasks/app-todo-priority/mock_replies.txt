@@ -1,0 +1,48 @@
+THOUGHT: Let me look at the current todo code first.
+```bash
+cat todo.py
+```
+=== reply ===
+THOUGHT: Now the tests, to see the expected API.
+```bash
+cat test_todo.py
+```
+=== reply ===
+THOUGHT: I'll add a priority argument with validation and a by_priority method that sorts pending items by rank (stable sort keeps insertion order).
+```write todo.py
+PRIORITY_RANK = {"high": 0, "medium": 1, "low": 2}
+
+
+class TodoList:
+    def __init__(self):
+        self.items = []
+
+    def add(self, title, priority="medium"):
+        if priority not in PRIORITY_RANK:
+            raise ValueError(f"priority must be one of {sorted(PRIORITY_RANK)}")
+        item = {"title": title, "done": False, "priority": priority}
+        self.items.append(item)
+        return item
+
+    def complete(self, title):
+        for item in self.items:
+            if item["title"] == title:
+                item["done"] = True
+                return item
+        raise KeyError(title)
+
+    def pending(self):
+        return [i for i in self.items if not i["done"]]
+
+    def by_priority(self):
+        return sorted(self.pending(), key=lambda i: PRIORITY_RANK[i["priority"]])
+```
+=== reply ===
+THOUGHT: Run the tests.
+```bash
+python -m unittest
+```
+=== reply ===
+THOUGHT: All tests pass.
+```done
+```

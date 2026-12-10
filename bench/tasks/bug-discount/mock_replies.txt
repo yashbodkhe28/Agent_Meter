@@ -1,0 +1,32 @@
+THOUGHT: Reproduce first by running the tests.
+```bash
+python -m unittest
+```
+=== reply ===
+THOUGHT: Look at the pricing code.
+```bash
+cat pricing.py
+```
+=== reply ===
+THOUGHT: The percent is used as a fraction. Divide by 100 and validate the range.
+```write pricing.py
+def apply_discount(price, percent):
+    """Return the price after a percent discount, rounded to cents."""
+    if not 0 <= percent <= 100:
+        raise ValueError("percent must be between 0 and 100")
+    return round(price * (1 - percent / 100), 2)
+
+
+def cart_total(items, percent=0):
+    """items = [(unit_price, quantity), ...]"""
+    return apply_discount(sum(p * q for p, q in items), percent)
+```
+=== reply ===
+THOUGHT: Re-run the tests.
+```bash
+python -m unittest
+```
+=== reply ===
+THOUGHT: Fixed.
+```done
+```

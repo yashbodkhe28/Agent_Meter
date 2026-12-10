@@ -1,0 +1,1 @@
+Our product list skips items between pages and the last page is sometimes empty. Fix `paginate(items, page, per_page)`: pages start at 1, the last page may be partial, and a page number below 1 should raise ValueError.

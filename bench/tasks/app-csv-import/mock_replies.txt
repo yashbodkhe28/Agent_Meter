@@ -1,0 +1,70 @@
+THOUGHT: Let me read the stub and the tests.
+```bash
+cat importer.py test_importer.py
+```
+=== reply ===
+THOUGHT: I'll implement parse_users with csv.DictReader and validate each row.
+```write importer.py
+import csv
+import io
+
+
+def parse_users(csv_text):
+    """Parse a users CSV (name,email,age). Returns (users, errors)."""
+    users, errors = [], []
+    for n, row in enumerate(csv.DictReader(io.StringIO(csv_text))):
+        name = (row.get("name") or "").strip()
+        email = (row.get("email") or "").strip()
+        age_raw = (row.get("age") or "").strip()
+        if not name:
+            errors.append(f"row {n}: name is empty")
+            continue
+        if "@" not in email:
+            errors.append(f"row {n}: invalid email {email!r}")
+            continue
+        if not age_raw.isdigit():
+            errors.append(f"row {n}: age must be a whole number >= 0")
+            continue
+        users.append({"name": name, "email": email, "age": int(age_raw)})
+    return users, errors
+```
+=== reply ===
+THOUGHT: Run the tests.
+```bash
+python -m unittest
+```
+=== reply ===
+THOUGHT: Row numbers are off by one: enumerate starts at 0 but data rows should count from 1.
+```write importer.py
+import csv
+import io
+
+
+def parse_users(csv_text):
+    """Parse a users CSV (name,email,age). Returns (users, errors)."""
+    users, errors = [], []
+    for n, row in enumerate(csv.DictReader(io.StringIO(csv_text)), start=1):
+        name = (row.get("name") or "").strip()
+        email = (row.get("email") or "").strip()
+        age_raw = (row.get("age") or "").strip()
+        if not name:
+            errors.append(f"row {n}: name is empty")
+            continue
+        if "@" not in email:
+            errors.append(f"row {n}: invalid email {email!r}")
+            continue
+        if not age_raw.isdigit():
+            errors.append(f"row {n}: age must be a whole number >= 0")
+            continue
+        users.append({"name": name, "email": email, "age": int(age_raw)})
+    return users, errors
+```
+=== reply ===
+THOUGHT: Run the tests again.
+```bash
+python -m unittest
+```
+=== reply ===
+THOUGHT: All green.
+```done
+```

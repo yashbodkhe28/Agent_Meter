@@ -1,0 +1,12 @@
+# Core harness: Python 3.10+ standard library only, plus git and bash (Git Bash on Windows).
+
+# Dashboard
+streamlit>=1.30
+pandas>=2.0
+
+# Optional: real models instead of the free mock (needs an API key)
+litellm>=1.50
+tenacity>=8  # litellm retries
+
+# Optional: neural embeddings for the loop guard (AGENTMETER_EMBED=fastembed)
+# fastembed>=0.4

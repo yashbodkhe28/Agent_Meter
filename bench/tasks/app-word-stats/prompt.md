@@ -1,0 +1,1 @@
+Add a `top_words(text, n)` function to stats.py for our blog analytics page. It should return the n most common words as (word, count) pairs, ignore case and punctuation, skip the stopwords listed in STOPWORDS, and break ties alphabetically.
