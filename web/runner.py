@@ -41,7 +41,11 @@ from agentmeter import orchestrator, workspace  # noqa: E402
 from agentmeter.config import TASKS_DIR  # noqa: E402
 from agentmeter.db import connect  # noqa: E402
 
-REAL_MODEL = os.environ.get("AGENTMETER_WEB_MODEL", "gpt-5-mini")
+# OpenAI shut down gpt-5-mini and gpt-5-nano, which the benchmarks used, on 2026-12-11. These are the
+# replacements it names. The harness still defaults to the old names, so tell it through its own settings.
+REAL_MODEL = os.environ.get("AGENTMETER_WEB_MODEL", "gpt-6.1-terra")
+CHEAP_MODEL = os.environ.get("AGENTMETER_WEB_CHEAP_MODEL", "gpt-6-luna")
+os.environ["AGENTMETER_CHEAP_MODEL"] = os.environ["AGENTMETER_JUDGE_MODEL"] = CHEAP_MODEL
 MOCK_DELAY = float(os.environ.get("AGENTMETER_WEB_MOCK_DELAY", "0.7"))
 
 
@@ -296,6 +300,7 @@ def init_db():
       id TEXT PRIMARY KEY, created_at REAL, ip TEXT, task TEXT, custom INTEGER,
       mode TEXT, compare INTEGER, budget REAL, status TEXT, error TEXT);
     CREATE TABLE IF NOT EXISTS web_byok_job (id TEXT PRIMARY KEY);
+    CREATE TABLE IF NOT EXISTS web_chat_call (created_at REAL, side TEXT, model TEXT, cost REAL, byok INTEGER);
     """)
     # Seed the forecaster with finished benchmark runs, so forecasts have history.
     seed = DATA / "forecast_seed.json"
@@ -318,6 +323,9 @@ def spent_today_real():
                      "WHERE r.batch_id!='seed' AND r.model NOT LIKE 'mock%' AND c.created_at >= ? "
                      "AND r.batch_id NOT IN (SELECT id FROM web_byok_job)",
                      (since,)).fetchone()[0]
+    day = time.time() // 86400 * 86400  # chat calls on the owner's key share the same daily budget
+    v += conn.execute("SELECT COALESCE(SUM(cost),0) FROM web_chat_call WHERE byok=0 AND created_at >= ?",
+                      (day,)).fetchone()[0]
     conn.close()
     return float(v)
 
@@ -328,10 +336,33 @@ JOBS = {}       # job_id -> {"ctx": {arm: Ctx}, "threads": [...]}
 LOCK = threading.Lock()
 
 
-def reserved_owner_usd():
-    """Worst case still to come from runs on the owner's key that are in progress."""
+CHATS = {"active": 0, "owner_reserved": 0.0}
+
+
+def reserve_chat(usd, byok):
     with LOCK:
-        return sum(max(0.0, c.cap - c.spent) for j in JOBS.values()
+        CHATS["active"] += 1
+        CHATS["owner_reserved"] += 0 if byok else usd
+
+
+def release_chat(usd, byok):
+    with LOCK:
+        CHATS["active"] -= 1
+        CHATS["owner_reserved"] -= 0 if byok else usd
+
+
+def record_chat_cost(side, model, cost, byok):
+    """Cost only. The question and the answer are never stored."""
+    conn = db()
+    conn.execute("INSERT INTO web_chat_call VALUES (?,?,?,?,?)", (time.time(), side, model, cost, int(byok)))
+    conn.commit()
+    conn.close()
+
+
+def reserved_owner_usd():
+    """Worst case still to come from runs and chats on the owner's key that are in progress."""
+    with LOCK:
+        return CHATS["owner_reserved"] + sum(max(0.0, c.cap - c.spent) for j in JOBS.values()
                    if j["mode"] == "real" and not j.get("byok") and any(t.is_alive() for t in j["threads"])
                    for c in j["ctx"].values())
 

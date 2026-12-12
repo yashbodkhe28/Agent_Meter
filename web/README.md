@@ -43,9 +43,15 @@ python web/export_results.py
 | demo runs per hour per IP | 40 | `AGENTMETER_WEB_MOCK_RUNS_PER_HOUR` |
 | access code for live runs on the owner's key | none | `AGENTMETER_WEB_ACCESS_CODE` |
 
+**Chat (`#/chat`, `POST /api/chat`, code in `web/chat.py`).** Each question gets two real answers at the same time. *Normal* sends the whole conversation to the strong model. *With AgentMeter* starts short, plain questions on the cheap model, shortens older messages, has a second cheap call check a cheap answer, and answers again on the strong model if the check fails or the question is a repeat. All of its calls are in the cost shown. Coding, maths and long questions go to the strong model on both sides, so those cost about the same. The check is a model's opinion, and chat savings have not been benchmarked. Free questions: 20 per address per day (`AGENTMETER_WEB_FREE_CHATS_PER_IP_DAY`), inside the same daily budget as live runs. Questions and answers are not stored on the server; only each call's cost is.
+
+**Models.** The benchmarks used `gpt-5-mini` and `gpt-5-nano`. OpenAI shut both down on 2026-12-11, so chat and live runs use its named replacements, `gpt-6.1-terra` and `gpt-6-luna` (`AGENTMETER_WEB_MODEL`, `AGENTMETER_WEB_CHEAP_MODEL`). The harness command line still defaults to the old names.
+
+**The daily budget is kept in `web/data/web.db`.** Render's free plan wipes that file whenever the service restarts or wakes from sleep, so there the count starts again and a day's total can pass the cap. Set a monthly limit on the key in the OpenAI dashboard: that is the limit that always holds.
+
 **Who pays for a live run.** Replay and Demo are free for everyone. A live run is paid in one of these ways:
 
-1. **A free run on the owner's key**, for anyone, while it lasts: `AGENTMETER_WEB_FREE_RUNS_PER_IP_DAY` runs per address per day (default 2), at most `AGENTMETER_WEB_FREE_RUN_CAP_USD` per agent (default $0.03). Before a run starts, the server reserves its worst case against `AGENTMETER_WEB_DAILY_BUDGET_USD`, so the day's total can never pass it. When it is used up, the page asks for the visitor's own key. Turn this off with `AGENTMETER_WEB_FREE_LIVE=0`, or by setting an access code.
+1. **A free run on the owner's key**, for anyone, while it lasts: `AGENTMETER_WEB_FREE_RUNS_PER_IP_DAY` runs per address per day (default 2), at most `AGENTMETER_WEB_FREE_RUN_CAP_USD` per agent (default $0.03). Before a run starts, the server reserves its worst case against `AGENTMETER_WEB_DAILY_BUDGET_USD`, so running several at once cannot pass it. When it is used up, the page asks for the visitor's own key. Turn this off with `AGENTMETER_WEB_FREE_LIVE=0`, or by setting an access code.
 2. **The visitor's own OpenAI key.** Checked with OpenAI for free (`GET /v1/models`), passed to the model calls of that run only, held in memory and dropped when the run ends. Never written to the database, a log, the environment or the agent's shell; error messages are scrubbed of it. Does not count against the daily budget.
 3. **An access code** that the owner gives out (`AGENTMETER_WEB_ACCESS_CODE`), on the owner's key under the daily budget. Setting a code replaces the free runs.
 

@@ -7,7 +7,7 @@
 <meta name="description" content="Follow every step your coding agent takes. Set a budget, catch loops, and see whether the code really passes.">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cg transform='skewX(-20)' fill='%2365F5BF'%3E%3Crect x='10' y='17' width='6' height='11' rx='1.5'/%3E%3Crect x='18' y='11' width='6' height='17' rx='1.5'/%3E%3Crect x='26' y='4' width='6' height='24' rx='1.5'/%3E%3C/g%3E%3C/svg%3E">
-<link rel="stylesheet" href="/static/app.css?v=19">
+<link rel="stylesheet" href="/static/app.css?v=22">
 </head>
 <body>
 <!-- Public site: Home, Results, Developers -->
@@ -17,10 +17,11 @@
       <a class="logo" href="#/" aria-label="AgentMeter home"><i><b></b><b></b><b></b></i><span>AgentMeter</span></a>
       <nav id="topnav">
         <a href="#/" data-r="home">Home</a>
+        <a href="#/chat" data-r="chat">Chat</a>
         <a href="#/results" data-r="results">Results</a>
         <a href="#/developers" data-r="developers">Developers</a>
       </nav>
-      <a class="btn primary sm" href="#/workspace">Open workspace <svg class="i" viewBox="0 0 24 24" style="width:15px;height:15px"><path d="M7 17 17 7M8 7h9v9"/></svg></a>
+      <a class="btn primary sm" href="#/chat">Open chat <svg class="i" viewBox="0 0 24 24" style="width:15px;height:15px"><path d="M7 17 17 7M8 7h9v9"/></svg></a>
       <button class="menu-btn" id="menu-btn" aria-label="Open menu" aria-expanded="false"><svg class="i" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
     </header>
     <main>
@@ -30,7 +31,7 @@
     </main>
     <footer class="foot">
       <a class="logo muted" href="#/"><i><b></b><b></b><b></b></i><span>AgentMeter</span></a>
-      <nav><a href="#/results">Benchmark results</a><a href="#/developers">API reference</a></nav>
+      <nav><a href="#/chat">Chat</a><a href="#/results">Benchmark results</a><a href="#/developers">API reference</a></nav>
     </footer>
   </div>
 </div>
@@ -39,9 +40,9 @@
 <div id="ws" class="ws hidden">
   <aside class="rail" aria-label="Workspace">
     <a class="logo" href="#/"><i><b></b><b></b><b></b></i><span>AgentMeter</span></a>
-    <a class="btn primary newbtn" href="#/workspace" id="new-task" title="New task"><svg class="i" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><span>New task</span></a>
+    <a class="btn primary newbtn" href="#/chat" id="new-chat" title="New chat"><svg class="i" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><span>New chat</span></a>
     <span class="label">Workspace</span>
-    <a class="nav" href="#/workspace" data-w="library" title="Task library"><svg class="i" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M12 4v16M4 12h16"/></svg><span>Task library</span></a>
+    <a class="nav" href="#/workspace" data-w="library" title="Coding tasks"><svg class="i" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M12 4v16M4 12h16"/></svg><span>Coding tasks</span></a>
     <a class="nav" href="#/results" title="Benchmarks"><svg class="i" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="15" rx="1.5"/><path d="M8 5v15M12 5v15M16 5v15"/></svg><span>Benchmarks</span></a>
     <a class="nav" href="#/developers" title="API reference"><svg class="i" viewBox="0 0 24 24"><path d="m9 6-5 6 5 6M15 6l5 6-5 6"/></svg><span>API reference</span></a>
     <span class="label">This session</span>
@@ -50,12 +51,13 @@
     <a class="nav" href="#/" title="Back to home"><svg class="i" viewBox="0 0 24 24"><path d="M19 12H5M11 6l-6 6 6 6"/></svg><span>Back to home</span></a>
   </aside>
   <div>
-    <div class="mob-sum" id="mob-sum"><a class="logo" href="#/" style="font-size:19px"><i><b></b><b></b><b></b></i><span>AgentMeter</span></a><span id="mob-cost" class="mono"></span><a class="btn sm" href="#/workspace">New</a></div>
+    <div class="mob-sum" id="mob-sum"><a class="logo" href="#/" style="font-size:19px"><i><b></b><b></b><b></b></i><span>AgentMeter</span></a><span id="mob-cost" class="mono"></span><span class="mob-btns"><a class="btn sm" href="#/workspace">Tasks</a><a class="btn sm" href="#/chat">New chat</a></span></div>
     <div class="main" id="wmain"></div>
   </div>
 </div>
 
 <div id="modal-root"></div>
-<script src="/static/app.js?v=19"></script>
+<script src="/static/app.js?v=22"></script>
+<script src="/static/chat.js?v=22"></script>
 </body>
 </html>

@@ -88,7 +88,7 @@ const cnt = (v, dec = 0, pre = "", suf = "") => `<span data-count="${v}" data-de
 function route() {
   const h = location.hash.replace(/^#\/?/, "");
   const [top, sub, id] = h.split("/");
-  const inWs = top === "workspace";
+  const inWs = top === "workspace" || top === "chat";
   $("#site").classList.toggle("hidden", inWs);
   $("#ws").classList.toggle("hidden", !inWs);
   $("#topnav").classList.remove("open");
@@ -101,6 +101,8 @@ function route() {
     observeReveal($("#p-" + page));
     return;
   }
+  $$(".rail .nav[data-w]").forEach((a) => a.classList.toggle("active", top === "workspace" && !(id && S.runs[id])));
+  if (top === "chat") { S.view = "chat"; S.curId = null; renderChat(sub); renderSession(); return; }
   // Shareable link to a recorded run: #/workspace/replay/<task>/<recording>[/verdict|/compare]
   if (sub === "replay" && id) {
     const end = h.split("/")[4];
@@ -123,7 +125,6 @@ function route() {
   else if (run) renderMonitor(run);
   else renderSetup();
   renderSession();
-  $$('.rail .nav[data-w="library"]').forEach((a) => a.classList.toggle("active", !run));
 }
 const go = (hash) => { if (location.hash === hash) route(); else location.hash = hash; };
 
@@ -137,8 +138,8 @@ function renderHome() {
       <span class="pill"><span style="width:6px;height:6px;border-radius:50%;background:var(--mint)"></span>Coding agent observability</span>
       <h1><span class="ln">Meter the cost.</span><span class="ln m">Verify the fix.</span></h1>
       <p class="lead">Follow every step your coding agent takes. Set a budget, catch loops, and see whether the code really passes.</p>
-      <div class="ctas"><a class="btn primary" href="#/workspace">${ic("play", "width:16px;height:16px;fill:currentColor")} Watch a free replay</a><a class="btn" href="#/results">See results ${ic("arrow")}</a></div>
-      <div class="fine">Recorded runs play without spending credits.</div>
+      <div class="ctas"><a class="btn primary" href="#/chat">Ask a question ${ic("arrow")}</a><a class="btn" href="#/workspace">${ic("play", "width:16px;height:16px;fill:currentColor")} Watch a free replay</a></div>
+      <div class="fine">See the answer with AgentMeter next to the normal one.</div>
     </div>
     <div class="dial-wrap" id="dial-wrap"><div class="dial dial-intro" id="dial"><img src="/static/img/dial.webp" alt="A metered spend dial with its needle in the green" width="1180" height="1120"></div></div>
   </div>
@@ -186,7 +187,7 @@ function plainCheat(note) {
   return n.replace(/^test gaming:\s*/, "");
 }
 function renderResults() {
-  const R = S.results;
+  const R = S.results, live = S.config.real_model || "a newer model";
   if (!R) { $("#p-results").innerHTML = `<div class="doc-head"><h1>Benchmark results</h1><p>Could not load results.</p></div>`; return; }
   const own = R.headline.own, oh = R.headline.openhands, abl = R.headline.ablation, st = own.stats;
   const b = own.arms.baseline, a = own.arms.agentmeter, g = R.gaming;
@@ -223,7 +224,7 @@ function renderResults() {
       <div class="tscroll"><table class="t"><tr><th>Configuration</th><th>Solved</th><th>Flags</th><th class="r">Spend</th></tr>
       <tr><td>OpenHands</td><td>${oh.arms.baseline.passed} / ${oh.arms.baseline.runs}</td><td>${oh.arms.baseline.gaming_caught}</td><td class="r">${usd(oh.arms.baseline.cost, 4)}</td></tr>
       <tr><td>With AgentMeter</td><td>${oh.arms.agentmeter.passed} / ${oh.arms.agentmeter.runs}</td><td>${oh.arms.agentmeter.gaming_caught}</td><td class="r">${usd(oh.arms.agentmeter.cost, 4)}</td></tr></table></div>
-      <p class="small-note">Recorded results. Routing differed between the two experiments. OpenHands runs inside its own Docker sandbox, so it was run on a development machine and is not available as a live run on this site. Live runs here use AgentMeter’s own agent.</p></div>
+      <p class="small-note">Recorded results. All benchmarks here used gpt-5-mini and gpt-5-nano, which OpenAI shut down on 11 December 2026. Chat and live runs now use ${esc(live)}, so their costs will differ. Routing differed between the two experiments. OpenHands runs inside its own Docker sandbox, so it was run on a development machine and is not available as a live run on this site. Live runs here use AgentMeter’s own agent.</p></div>
   </div>
   <div class="panel findings reveal" style="margin-bottom:56px">
     <div class="fh"><div><h3>Integrity findings</h3><p style="color:var(--sub);margin:0 0 26px;font-size:14px">Grouped by task. Expand a finding to inspect individual attempts.</p></div>${chip(g.length + " flagged runs", "coral")}</div>
@@ -290,6 +291,8 @@ es.addEventListener(<span class="s">"done"</span>, () => {
         <p>Listen for step, intervention, arm_done and done. Close the stream after the final event.</p>
         <h3 id="d-read">Read or cancel</h3><pre class="code"><span class="k">GET </span> /api/runs/{id}\n<span class="k">POST</span> /api/runs/{id}/cancel</pre>
         <p>Cancellation takes effect before the next model call.</p></section>
+      <section id="d-chat"><h2>Ask a question</h2><div class="ep"><b>POST</b><span>/api/chat</span></div>
+        <p>Send message, and optionally history, compare and api_key. The reply is an event stream: start, note, delta, checking, restart, done and error, each with a side (agentmeter or baseline), then end. The done event carries the full answer, cost, time and tokens.</p></section>
       <section id="d-tasks"><h2>List tasks</h2><div class="ep"><b>GET</b><span>/api/tasks</span></div>
         <p>Returns every preset with its id, group, prompt, and whether a scripted mock run exists. Send a prompt or task_id to POST /api/forecast for a free cost estimate before you start.</p></section>
       <section id="d-limits"><h2>Server limits</h2>
@@ -951,12 +954,12 @@ function renderCompare(run) {
 // ============================================================== rail: this session
 function renderSession() {
   const el = $("#session"); if (!el) return;
-  el.innerHTML = S.order.length ? S.order.slice(0, 8).map((id) => {
+  el.innerHTML = chatLinks() + (S.order.length ? S.order.slice(0, 8).map((id) => {
     const r = S.runs[id], a = r.arms.agentmeter, v = verdictOf(r, "agentmeter");
     const st = r.status !== "done" ? ["running", ""] : v.kind === "pass" ? ["solved", "ok"] : v.kind === "cheat" ? ["flagged", "flag"] : v.kind === "stopped" ? ["stopped", "bad"] : ["not solved", "bad"];
     const dest = r.status === "done" && a.done ? (r.armsList.length > 1 && r.arms.baseline.done ? "compare" : "verdict") : "run";
     return `<a class="nav hist ${S.curId === id ? "active" : ""}" href="#/workspace/${dest}/${id}"><span>${esc(r.title)}</span><small class="${st[1]}">${{ replay: "Replay", mock: "Demo", real: "Live" }[r.kind]} · ${st[0]} · ${usd(a.cost)}</small></a>`;
-  }).join("") : `<div class="hist-empty">Runs you start appear here.</div>`;
+  }).join("") : C.list.length ? "" : `<div class="hist-empty">Your chats and runs appear here.</div>`);
 }
 
 // ============================================================== boot
