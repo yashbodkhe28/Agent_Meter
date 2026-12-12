@@ -89,15 +89,26 @@ def build_messages(side, message, history, trim=False, repeated=False):
     return msgs, short
 
 
-def call(model, messages, on_text=None, max_tokens=MAX_OUT, effort="low"):
+def call(model, messages, on_text=None, max_tokens=MAX_OUT, effort="low", gone=None):
     """One streamed model call. The key comes from runner's thread-local (see runner._patch_litellm)."""
     import litellm
     litellm.suppress_debug_info = True
     litellm.drop_params = True
     t0 = time.perf_counter()
     chunks, text, first = [], "", None
-    for c in litellm.completion(model=model, messages=messages, max_tokens=max_tokens, reasoning_effort=effort,
-                                stream=True, stream_options={"include_usage": True}, num_retries=2, timeout=90):
+    stream = litellm.completion(model=model, messages=messages, max_tokens=max_tokens, reasoning_effort=effort,
+                                stream=True, stream_options={"include_usage": True}, num_retries=2, timeout=90)
+    for c in stream:
+        if gone is not None and gone.is_set():
+            # Stop paying for an answer nobody is reading. OpenAI sends the real usage only at the end,
+            # so count it from the text, plus an allowance for hidden reasoning.
+            close = getattr(getattr(stream, "completion_stream", None), "close", None)
+            if close:
+                close()
+            tin = litellm.token_counter(model=model, messages=messages)
+            tout = min(max_tokens, litellm.token_counter(model=model, text=text) + 300)
+            return {"text": text, "model": model, "in": tin, "out": tout, "first_ms": 0, "finish": "stopped",
+                    "cost": sum(litellm.cost_per_token(model=model, prompt_tokens=tin, completion_tokens=tout))}
         chunks.append(c)
         piece = (c.choices[0].delta.content or "") if c.choices else ""
         if piece:
@@ -128,7 +139,7 @@ def answer(message, history, compare=True, api_key=None):
     """Yields event dicts until both sides are done. The caller has already reserved WORST_USD."""
     history = clip_history(history)
     q = queue.Queue()
-    gone = threading.Event()  # the visitor left: finish the call in flight, start no new one
+    gone = threading.Event()  # the visitor left or pressed Stop: end the call, start no new one
     sides = ["agentmeter", "baseline"] if compare else ["agentmeter"]
     left = [len(sides)]
     lock = threading.Lock()
@@ -139,7 +150,7 @@ def answer(message, history, compare=True, api_key=None):
         emit = lambda type_, **kw: q.put({"side": side, "type": type_, **kw})  # noqa: E731
 
         def ask(*a, **kw):
-            r = call(*a, **kw)
+            r = call(*a, gone=gone, **kw)
             calls.append(r)
             runner.record_chat_cost(side, r["model"], r["cost"], byok=bool(api_key))
             return r
