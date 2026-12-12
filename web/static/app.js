@@ -292,7 +292,7 @@ es.addEventListener(<span class="s">"done"</span>, () => {
         <h3 id="d-read">Read or cancel</h3><pre class="code"><span class="k">GET </span> /api/runs/{id}\n<span class="k">POST</span> /api/runs/{id}/cancel</pre>
         <p>Cancellation takes effect before the next model call.</p></section>
       <section id="d-chat"><h2>Ask a question</h2><div class="ep"><b>POST</b><span>/api/chat</span></div>
-        <p>Send message, and optionally history, compare and api_key. The reply is an event stream: start, note, delta, checking, restart, done and error, each with a side (agentmeter or baseline), then end. The done event carries the full answer, cost, time and tokens.</p></section>
+        <p>Send message, and optionally history, compare, model (same or auto) and api_key. With model set to same, the default, both sides use one model. The reply is an event stream: start, note, delta, checking, restart, done and error, each with a side (agentmeter or baseline), then end. The done event carries the full answer, cost, time and tokens.</p></section>
       <section id="d-tasks"><h2>List tasks</h2><div class="ep"><b>GET</b><span>/api/tasks</span></div>
         <p>Returns every preset with its id, group, prompt, and whether a scripted mock run exists. Send a prompt or task_id to POST /api/forecast for a free cost estimate before you start.</p></section>
       <section id="d-limits"><h2>Server limits</h2>

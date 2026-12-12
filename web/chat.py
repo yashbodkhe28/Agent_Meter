@@ -1,7 +1,8 @@
 """Chat: one question, two real answers.
 
 - "baseline" is a normal chatbot call: the strong model, the whole conversation, every time.
-- "agentmeter" puts the same model family behind AgentMeter:
+- "agentmeter" puts AgentMeter in front of it. By default it uses the same strong model, so the two
+  answers are a like-for-like comparison and only steps 2 and 4 apply. With model="auto":
     1. route   - short, plain questions start on the cheap model; code, maths, long or
                  repeated questions go straight to the strong one;
     2. trim    - recent messages are sent whole, older ones are shortened;
@@ -135,7 +136,7 @@ def plain_error(e, api_key):
     return "The model call failed: " + runner.redact(str(e), api_key)[:160]
 
 
-def answer(message, history, compare=True, api_key=None):
+def answer(message, history, compare=True, api_key=None, model_choice="same"):
     """Yields event dicts until both sides are done. The caller has already reserved WORST_USD."""
     history = clip_history(history)
     q = queue.Queue()
@@ -163,9 +164,13 @@ def answer(message, history, compare=True, api_key=None):
                 r = ask(STRONG, msgs, delta)
             else:
                 model, why, repeated = pick_route(message, history)
+                if model_choice == "same":
+                    model = STRONG
+                    why = "You asked this before, so it gets a nudge to try another way" if repeated else None
                 msgs, short = build_messages(side, message, history, trim=True, repeated=repeated)
                 emit("start", model=model)
-                emit("note", text=why, tone="amber" if repeated else "mint")
+                if why:
+                    emit("note", text=why, tone="amber" if repeated else "mint")
                 if short:
                     emit("note", text=f"Shortened {short} older message{'s' if short > 1 else ''} to send less text",
                          tone="mint")

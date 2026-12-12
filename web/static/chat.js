@@ -4,7 +4,7 @@
 
 const SIDES = ["agentmeter", "baseline"];
 const SIDE_NAME = { agentmeter: "With AgentMeter", baseline: "Normal" };
-const C = { list: [], cur: null, compare: true, busy: null, pay: null };
+const C = { list: [], cur: null, compare: true, model: "same", busy: null, pay: null };
 const STARTERS = [
   ["Explain something", "Why is the sky blue but sunsets are red?"],
   ["Write something", "Write a short, polite email asking my professor for a two-day extension."],
@@ -116,7 +116,7 @@ function compareLine(t) {
   const d = b.cost ? (b.cost - a.cost) / b.cost : 0, s = (a.ms - b.ms) / 1000;
   const cost = Math.abs(d) < 0.03 ? "Both cost about the same" : d > 0 ? `AgentMeter cost <b class="m">${Math.round(d * 100)}% less</b>` : `AgentMeter cost <b class="a">${Math.round(-d * 100)}% more</b>`;
   const time = Math.abs(s) < 0.3 ? "Both took about as long" : `AgentMeter was ${Math.abs(s).toFixed(1)} s ${s > 0 ? "slower" : "faster"}`;
-  const why = a.redo ? " The stronger model had to answer again." : a.model === b.model ? " Both used the same model, so differences are mostly answer length and chance." : "";
+  const why = a.redo ? " The stronger model had to answer again." : a.model !== b.model ? " They used different models." : a.notes.some((n) => n.text.startsWith("Shortened")) ? ` Same model, but AgentMeter sent ${a.tin < b.tin ? Math.round((1 - a.tin / b.tin) * 100) + "% less text" : "no less text"}.` : " Same model and nothing to shorten yet, so the difference is answer length and chance.";
   return `${cost}. ${time}.${why}`;
 }
 function turnHTML(t, i) {
@@ -145,9 +145,10 @@ function renderChat(id) {
   const c = chatCur();
   document.title = (c ? c.title : "New chat") + " · AgentMeter";
   $("#wmain").innerHTML = `<div class="chat"><header class="c-head"><h1>${esc(c ? c.title : "New chat")}</h1><span class="sp"></span><div class="c-tot mono" id="c-tot"></div>
+      <div class="c-model" role="radiogroup" aria-label="Model for the AgentMeter answer">${[["same", "Same model", "Both answers use " + (S.config.chat_strong || "the same model")], ["auto", "AgentMeter picks", "AgentMeter may start on the cheaper " + (S.config.chat_cheap || "model")]].map(([k, n, d]) => `<button type="button" role="radio" data-model="${k}" aria-checked="${C.model === k}" title="${esc(d)}">${n}</button>`).join("")}</div>
       <button class="toggle ${C.compare ? "on" : ""}" id="c-cmp" aria-pressed="${C.compare}" title="Also ask the model without AgentMeter">Compare with normal<span class="rd"></span></button></header>
     <div class="c-log" id="c-log">${c ? c.turns.map(turnHTML).join("") : `<div class="c-hello"><h2>Ask anything. See two answers.</h2>
-      <p>Your question goes to the AI twice: once through AgentMeter and once the normal way. Compare the answers, the cost and the time.</p>
+      <p>Your question goes to the AI twice: once through AgentMeter and once the normal way, using the same model. Any saving shows up in longer chats, where AgentMeter sends less old text.</p>
       <div class="c-starts">${STARTERS.map(([k, q]) => `<button type="button" data-start="${esc(q)}"><small>${k}</small>${esc(q)}</button>`).join("")}</div></div>`}</div>
     <form class="c-form" id="c-form"><div class="c-box"><label for="c-in" class="sr">Your question</label><textarea id="c-in" rows="1" maxlength="4000" placeholder="Ask anything"></textarea><button class="c-send" id="c-send" type="submit"></button></div>
       <div class="c-foot"><span id="c-pay"></span><span>AI answers can be wrong. Check important facts.</span></div></form></div>`;
@@ -157,6 +158,7 @@ function renderChat(id) {
   $("#c-form").addEventListener("submit", (e) => { e.preventDefault(); if (C.busy) C.busy.abort(); else chatAsk(inp.value.trim()); });
   $$("[data-start]").forEach((b) => b.addEventListener("click", () => chatAsk(b.dataset.start)));
   $("#c-cmp").addEventListener("click", (e) => { C.compare = !C.compare; e.currentTarget.classList.toggle("on", C.compare); e.currentTarget.setAttribute("aria-pressed", C.compare); });
+  $$("[data-model]").forEach((b) => b.addEventListener("click", () => { C.model = b.dataset.model; $$("[data-model]").forEach((x) => x.setAttribute("aria-checked", x === b)); }));
   chatHead(); chatFoot();
   if (matchMedia("(pointer: fine)").matches) inp.focus({ preventScroll: true });
   if (c) toEnd();
@@ -178,7 +180,7 @@ async function chatAsk(text) {
   if ((pay === "own" && !keyLooksOk()) || (pay === "code" && !S.access.trim())) return chatPayModal();
   let c = chatCur();
   const past = (a) => (a?.state === "done" ? a.text.slice(0, 20000) : null);
-  const body = { message: text, compare: C.compare, history: (c ? c.turns : []).slice(-60).map((t) => ({ q: t.q, agentmeter: past(t.a.agentmeter), baseline: past(t.a.baseline) })) };
+  const body = { message: text, compare: C.compare, model: C.model, history: (c ? c.turns : []).slice(-60).map((t) => ({ q: t.q, agentmeter: past(t.a.agentmeter), baseline: past(t.a.baseline) })) };
   if (pay === "own") body.api_key = S.apiKey.trim();
   if (pay === "code") body.access_code = S.access.trim();
   const ctl = new AbortController(); C.busy = ctl; chatFoot();

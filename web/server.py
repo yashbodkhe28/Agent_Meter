@@ -12,6 +12,7 @@ import sys
 import time
 from collections import defaultdict, deque
 from pathlib import Path
+from typing import Literal
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -233,6 +234,8 @@ class ChatRequest(BaseModel):
     history: list[ChatTurn] = Field(default_factory=list, max_length=60,
                                     description="Earlier questions, each with the answer either side gave")
     compare: bool = Field(True, description="Also send the question to the model without AgentMeter")
+    model: Literal["same", "auto"] = Field("same", description="same: both sides use the same model. "
+                                           "auto: AgentMeter may start on a cheaper one")
     access_code: str | None = None
     api_key: str | None = Field(None, max_length=300, description="Your own OpenAI key. Used for this question only.")
 
@@ -269,7 +272,7 @@ def chat_stream(body: ChatRequest, request: Request):
         if free:
             rate_limited("freechat:" + ip, 10**6, 86400)  # count this free question
         runner.reserve_chat(chat.WORST_USD, byok=bool(key))
-    events = chat.answer(message, [t.model_dump() for t in body.history], body.compare, key)
+    events = chat.answer(message, [t.model_dump() for t in body.history], body.compare, key, body.model)
     return StreamingResponse((f"data: {json.dumps(e)}\n\n" for e in events), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 

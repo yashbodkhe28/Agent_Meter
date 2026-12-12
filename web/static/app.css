@@ -521,3 +521,8 @@ pre.code .s { color: var(--mint); } pre.code .k { color: var(--peri); } pre.code
   .c-hello { margin-top: 4vh; } .c-hello h2 { font-size: 31px; } .c-log { padding-top: 22px; } .chat { min-height: calc(100vh - 63px); } .c-tot { display: none; }
 }
 .ws > div { min-width: 0; }
+.c-model { display: inline-flex; border: 1px solid var(--border); border-radius: 9px; padding: 2px; }
+.c-model button { background: none; border: 0; border-radius: 7px; padding: 5px 10px; color: var(--sub); font-size: 12.5px; white-space: nowrap; cursor: pointer; }
+.c-model button[aria-checked="true"] { background: rgba(255, 255, 255, .09); color: var(--text); }
+@media (max-width: 760px) { .c-head { flex-wrap: wrap; height: auto; padding-block: 12px; row-gap: 10px; } .c-head h1 { flex-basis: 100%; } .c-head > .sp { display: none; } }
+.nav.hist span { margin-left: 0; margin-right: auto; }
